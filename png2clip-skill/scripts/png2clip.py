@@ -1,4 +1,4 @@
-"""Prepare manga panels and assemble four transparent layers into a CLIP document."""
+"""Prepare manga panels and assemble transparent layers into a CLIP document."""
 
 import argparse
 import json
@@ -9,7 +9,8 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageStat
 
 
-LAYERS = ("1_SPEECH_BALLOONS", "2_FOREGROUND", "3_CHARACTERS", "4_BACKGROUND")
+OPTIONAL_LAYERS = ("1_HANDWRITING", "1_SYMBOL")
+LAYERS = (*OPTIONAL_LAYERS, "1_SPEECH_BALLOONS", "2_FOREGROUND", "3_CHARACTERS", "4_BACKGROUND")
 SUFFIXES = {".png", ".webp", ".jpg", ".jpeg"}
 BUNDLED_ROOT = Path(__file__).resolve().parents[1] / "vendor" / "png2clip"
 CLIP_TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "emptyimage.clip"
@@ -373,7 +374,7 @@ def speech_region_mask(source, region):
     bottom = min(source.height, bounds[3] + 4)
     grayscale = np.asarray(source.convert("L").crop((left, top, right, bottom)))
     rough_crop = np.asarray(rough.crop((left, top, right, bottom))) > 0
-    if region.get("ocr") is False:
+    if region.get("ocr") is False and not region.get("text_box"):
         refined = (grayscale < 225) & rough_crop
         refined = cv2.dilate(refined.astype("uint8"), np.ones((3, 3), "uint8"))
     else:
@@ -422,7 +423,8 @@ def load_inventory(destination, manifest):
         if entry.get("reviewed") is not True:
             raise ValueError(f"Panel has not been reviewed: {folder}")
         elements = entry.get("elements")
-        if not isinstance(elements, dict) or set(elements) != set(LAYERS):
+        if (not isinstance(elements, dict) or set(elements) - set(LAYERS)
+                or set(LAYERS) - set(OPTIONAL_LAYERS) - set(elements)):
             raise ValueError(f"Invalid inventory layers: {folder}")
         for layer_name, items in elements.items():
             if not isinstance(items, list) or any(not isinstance(item, str) or not item.strip()
@@ -430,7 +432,7 @@ def load_inventory(destination, manifest):
                 raise ValueError(f"Invalid inventory elements: {folder} {layer_name}")
         if not any(elements.values()):
             raise ValueError(f"Panel has no identified elements: {folder}")
-        counts[folder] = {layer_name: len(items) for layer_name, items in elements.items()}
+        counts[folder] = {layer_name: len(elements.get(layer_name, [])) for layer_name in LAYERS}
     return counts
 
 
@@ -622,7 +624,7 @@ def assemble(destination, manifest):
         mask = panel_mask(size, record["panel"]["polygons"])
         mask.save(folder / "panel_mask.png")
         panel_regions = overflow_regions.get(record["folder"], {})
-        if not isinstance(panel_regions, dict) or set(panel_regions) - set(LAYERS[0:3]):
+        if not isinstance(panel_regions, dict) or set(panel_regions) - set(LAYERS[:-1]):
             raise ValueError(f"Invalid overflow layers: {record['folder']}")
         members = []
         panel_overflow = []
@@ -765,7 +767,10 @@ def export_clip(destination, manifest, panel_groups, overflow, composite, text_l
 
 
 def save_layer_pages(destination, size, panel_groups, overflow):
-    for layer_name, filename in (("1_SPEECH_BALLOONS", "speech_page.png"),
+    saved = []
+    for layer_name, filename in (("1_HANDWRITING", "handwriting_page.png"),
+                                 ("1_SYMBOL", "symbol_page.png"),
+                                 ("1_SPEECH_BALLOONS", "speech_page.png"),
                                  ("3_CHARACTERS", "characters_page.png"),
                                  ("4_BACKGROUND", "background_page.png")):
         page = Image.new("RGBA", size)
@@ -776,7 +781,13 @@ def save_layer_pages(destination, size, panel_groups, overflow):
         for name, layer in overflow:
             if name.endswith(f" {layer_name}"):
                 page.alpha_composite(layer)
-        page.save(destination / filename)
+        target = destination / filename
+        if page.getchannel("A").getbbox():
+            page.save(target)
+            saved.append(filename)
+        else:
+            target.unlink(missing_ok=True)
+    return saved
 
 
 def build(args):
@@ -794,7 +805,7 @@ def build(args):
     text_layouts, ocr_reports = recognize_text(destination, manifest)
     groups, overflow, composite, _, omitted_layers = assemble(destination, manifest)
     export_clip(destination, manifest, groups, overflow, composite, text_layouts)
-    save_layer_pages(destination, tuple(manifest["size"]), groups, overflow)
+    layer_previews = save_layer_pages(destination, tuple(manifest["size"]), groups, overflow)
     composite.save(destination / "preview.png")
     with Image.open(manifest["source"]) as opened:
         difference = ImageChops.difference(composite.convert("RGB"), opened.convert("RGB"))
@@ -803,7 +814,7 @@ def build(args):
               "overflow_layers": [name for name, _ in overflow],
               "omitted_layers": omitted_layers,
               "mean_rgb_error": round(error, 3), "clip": "page.clip", "preview": "preview.png",
-              "layer_previews": ["speech_page.png", "characters_page.png", "background_page.png"]}
+              "layer_previews": layer_previews}
     report["editable_text_layers"] = len(ocr_reports)
     if manifest.get("manuscript"):
         report["manuscript"] = manifest["manuscript"]

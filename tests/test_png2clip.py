@@ -61,6 +61,15 @@ class LayerAssemblyTests(unittest.TestCase):
         self.assertEqual(mask.getpixel((32, 32)), 255)
         self.assertEqual(mask.getpixel((10, 32)), 255)
 
+    def test_handwritten_balloon_keeps_its_fill_without_ocr(self):
+        source = Image.new("RGBA", (64, 64), (240, 180, 80, 255))
+        ImageDraw.Draw(source).ellipse((10, 10, 53, 53), fill="white", outline="black", width=2)
+        region = {"kind": "ellipse", "points": [6, 6, 57, 57],
+                  "text_box": [20, 20, 44, 44], "ocr": False}
+        mask = MODULE.speech_region_mask(source, region)
+        self.assertEqual(mask.getpixel((32, 32)), 255)
+        self.assertEqual(mask.getpixel((8, 8)), 0)
+
     def test_alpha_cleanup_removes_only_low_opacity_fringe(self):
         image = Image.new("RGBA", (3, 1))
         image.putdata([(0, 0, 0, 16), (0, 0, 0, 128), (0, 0, 0, 255)])
@@ -122,17 +131,31 @@ class LayerAssemblyTests(unittest.TestCase):
             character.putpixel((1, 1), (100, 110, 120, 255))
             speech = Image.new("RGBA", size)
             speech.putpixel((2, 2), (240, 240, 240, 255))
+            handwriting = Image.new("RGBA", size)
+            handwriting.putpixel((3, 2), (10, 20, 30, 255))
+            symbol = Image.new("RGBA", size)
+            symbol.putpixel((4, 2), (40, 50, 60, 255))
             overflow_character = Image.new("RGBA", size)
             overflow_character.putpixel((5, 1), (130, 140, 150, 255))
             groups = [("panel_01", Image.new("L", size),
                        [("4_BACKGROUND", background), ("3_CHARACTERS", character),
-                        ("1_SPEECH_BALLOONS", speech)], Image.new("RGBA", size, "black"))]
-            MODULE.save_layer_pages(destination, size, groups,
-                                    [("panel_01 3_CHARACTERS", overflow_character)])
+                        ("1_SPEECH_BALLOONS", speech), ("1_SYMBOL", symbol),
+                        ("1_HANDWRITING", handwriting)], Image.new("RGBA", size, "black"))]
+            saved = MODULE.save_layer_pages(destination, size, groups,
+                                            [("panel_01 3_CHARACTERS", overflow_character)])
+            self.assertEqual(saved, ["handwriting_page.png", "symbol_page.png", "speech_page.png",
+                                     "characters_page.png", "background_page.png"])
+            with Image.open(destination / "handwriting_page.png") as page:
+                self.assertEqual(page.getpixel((3, 2)), (10, 20, 30, 255))
+                self.assertEqual(page.getpixel((4, 2))[3], 0)
+            with Image.open(destination / "symbol_page.png") as page:
+                self.assertEqual(page.getpixel((4, 2)), (40, 50, 60, 255))
+                self.assertEqual(page.getpixel((3, 2))[3], 0)
             with Image.open(destination / "speech_page.png") as page:
                 self.assertEqual(page.getpixel((2, 2)), (240, 240, 240, 255))
                 self.assertEqual(page.getpixel((0, 0))[3], 0)
                 self.assertEqual(page.getpixel((5, 1))[3], 0)
+                self.assertEqual(page.getpixel((3, 2))[3], 0)
             with Image.open(destination / "characters_page.png") as page:
                 self.assertEqual(page.size, size)
                 self.assertEqual(page.getpixel((1, 1)), (100, 110, 120, 255))
@@ -155,16 +178,15 @@ class LayerAssemblyTests(unittest.TestCase):
                                     "panel": {"polygons": [[[0, 0], [8, 0], [8, 8], [0, 8]]]}}]}
             (destination / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             write_inventory(destination, manifest["panels"], {"panel_01": {"4_BACKGROUND"}})
+            Image.new("RGBA", (8, 8), "black").save(destination / "handwriting_page.png")
             MODULE.build(type("Args", (), {"output": destination})())
             report = json.loads((destination / "build.json").read_text(encoding="utf-8"))
-            self.assertEqual(report["omitted_layers"], [f"panel_01 {name}" for name in MODULE.LAYERS[:3][::-1]])
+            self.assertEqual(report["omitted_layers"], [f"panel_01 {name}" for name in MODULE.LAYERS[:-1][::-1]])
             self.assertEqual(report["element_counts"]["panel_01"]["4_BACKGROUND"], 1)
-            self.assertEqual(report["layer_previews"],
-                             ["speech_page.png", "characters_page.png", "background_page.png"])
-            with Image.open(destination / "speech_page.png") as page:
-                self.assertIsNone(page.getchannel("A").getbbox())
-            with Image.open(destination / "characters_page.png") as page:
-                self.assertIsNone(page.getchannel("A").getbbox())
+            self.assertEqual(report["layer_previews"], ["background_page.png"])
+            for filename in ("handwriting_page.png", "symbol_page.png", "speech_page.png",
+                             "characters_page.png"):
+                self.assertFalse((destination / filename).exists())
             with Image.open(destination / "background_page.png") as page:
                 self.assertEqual(page.getpixel((4, 4)), (255, 255, 255, 255))
             from clip_write import ClipFile
@@ -176,6 +198,57 @@ class LayerAssemblyTests(unittest.TestCase):
                 self.assertNotIn("1_SPEECH_BALLOONS", names)
                 self.assertNotIn("2_FOREGROUND", names)
                 self.assertNotIn("3_CHARACTERS", names)
+                self.assertNotIn("1_HANDWRITING", names)
+                self.assertNotIn("1_SYMBOL", names)
+            finally:
+                clip.close()
+
+    def test_legacy_inventory_without_handwriting_and_symbols_still_loads(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary)
+            inventory = {"panels": {"panel_01": {"reviewed": True, "elements": {
+                "1_SPEECH_BALLOONS": [], "2_FOREGROUND": [],
+                "3_CHARACTERS": [], "4_BACKGROUND": ["scene"]}}}}
+            (destination / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
+            counts = MODULE.load_inventory(destination, {"panels": [{"folder": "panel_01"}]})
+            self.assertEqual(counts["panel_01"]["1_HANDWRITING"], 0)
+            self.assertEqual(counts["panel_01"]["1_SYMBOL"], 0)
+
+    def test_handwriting_and_symbols_build_as_raster_without_text(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary)
+            source = destination / "source.png"
+            Image.new("RGBA", (12, 10), "white").save(source)
+            folder = destination / "panel_01"
+            folder.mkdir()
+            Image.new("RGBA", (12, 10), "white").save(folder / "4_BACKGROUND.png")
+            for layer_name, position in (("1_HANDWRITING", (2, 3)), ("1_SYMBOL", (8, 3))):
+                image = Image.new("RGBA", (12, 10))
+                image.putpixel(position, (0, 0, 0, 255))
+                image.save(folder / f"{layer_name}.png")
+            record = {"folder": "panel_01", "bounds": [0, 0, 12, 10],
+                      "panel": {"polygons": [[[0, 0], [12, 0], [12, 10], [0, 10]]]}}
+            manifest = {"source": str(source), "size": [12, 10], "panels": [record]}
+            (destination / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            write_inventory(destination, [record], {"panel_01": {
+                "1_HANDWRITING", "1_SYMBOL", "4_BACKGROUND"}})
+            MODULE.build(type("Args", (), {"output": destination})())
+            report = json.loads((destination / "build.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["editable_text_layers"], 0)
+            self.assertEqual(report["layer_previews"],
+                             ["handwriting_page.png", "symbol_page.png", "background_page.png"])
+            with Image.open(destination / "handwriting_page.png") as page:
+                self.assertEqual(page.getpixel((2, 3)), (0, 0, 0, 255))
+                self.assertEqual(page.getpixel((8, 3))[3], 0)
+            with Image.open(destination / "symbol_page.png") as page:
+                self.assertEqual(page.getpixel((8, 3)), (0, 0, 0, 255))
+            from clip_write import ClipFile
+
+            clip = ClipFile(destination / "page.clip")
+            try:
+                names = [row[0] for row in clip.db.execute("SELECT LayerName FROM Layer")]
+                self.assertIn("1_HANDWRITING", names)
+                self.assertIn("1_SYMBOL", names)
             finally:
                 clip.close()
 
