@@ -1,22 +1,28 @@
 ---
 name: png2clip
-description: 漫画ページ画像をコマごとに4種類の透過レイヤーへ分解し、UIを使わずCLIPとPNGにする。PNG2CLIPのコマ検出とCodexの画像編集を組み合わせるときに使う。
+description: 漫画ページ画像をCodexの目と画像編集でコマごとに透過レイヤーへ分解し、UIを使わず編集可能なCLIPにする。
 ---
 
 # PNG2CLIP レイヤー分解
 
 ## 原稿サイズ
-`prepare` の `--mode` で出力キャンバスを選ぶ。省略時の `original` は入力と同じピクセル寸法（350 dpi）。`web` は余白を追加せず、縦横比を維持して `--web-max-width`（既定1080 px）と `--web-max-height`（既定1920 px）に収める。小さい画像は拡大せず、72 dpi にする。`manuscript` は元スクリプトの印刷用プリセットを使い、仕上がり寸法に塗り足しを加えたキャンバスへ、絵を仕上がり領域内に縦横比を保って中央配置する。`--preset B5-mono` が既定で、A4/A5/A6/B4/B5/B6 の `-mono`（600 dpi）と `-color`（350 dpi）、`commercial-3mm` / `commercial-5mm`（220×310 mm・600 dpi）も選べる。例: `scripts/png2clip.py prepare INPUT.png OUTPUT_DIR --mode manuscript --preset B5-mono`。元画像は非原寸モードで `source_original.png` に保存され、コマ座標・参照画像・OCR・CLIPの寸法とDPIは変換後のキャンバスに合わせる。`--panels` と `--margin` は入力画像上の座標・ピクセル数で指定する。
+`prepare` の `--mode` で出力キャンバスを選ぶ。省略時の `original` は入力と同じピクセル寸法・配置（350 dpi）。`web` は全コマとコマからはみ出す要素の外接範囲を基準に切り抜き、縮小後に四辺約5 pxだけ残して `--web-max-width`（既定1080 px）と `--web-max-height`（既定1920 px）に収める。拡大せず、72 dpi。`manuscript` は同じ外接範囲を印刷用の仕上がり領域内へ中央配置し、元画像の余白を拡大しない。`--preset B5-mono` が既定で、A4/A5/A6/B4/B5/B6 の `-mono`（600 dpi）と `-color`（350 dpi）、`commercial-3mm` / `commercial-5mm`（220×310 mm・600 dpi）も選べる。はみ出し要素がある場合は、`prepare` 前に元画像上のその範囲を確認し、`--content-bounds LEFT TOP RIGHT BOTTOM` を指定する。全コマとの和集合を使い、省略時はコマだけが切り抜き基準。`--margin` は参照画像用で用紙範囲を広げない。元画像は非原寸モードで `source_original.png` に保存され、コマ座標・参照画像・OCR・CLIPの寸法とDPIは変換後のキャンバスに合わせる。`--panels`、`--content-bounds`、`--margin` は入力画像上の座標・ピクセル数で指定する。
 
-検出コード・ローカルOCR連携・書体判定コード・`clipparse`・CLIPテンプレートは `vendor/png2clip/` に同梱済み。モデル重みとフォント本体は含まない。ローカルモデルを使う場合は `scripts/download_models.py` で取得し、フォントは `vendor/png2clip/fonts.ini` で設定する。導入方法はリポジトリの `README.md` を参照する。`E:\png2clip` の存在は不要。Web UI は起動しない。Python の依存パッケージは `requirements.txt` を参照する。元画像は `OUTPUT_DIR/source.png` に複製される。
+用紙色は元コードの解析を引き継ぎ、既定の `--paper-color auto` でコマ外が主に透明なら白、それ以外なら白・黒・グレースケールのグラデーションを判定する。コマ内だけの透過では白と決めつけない。誤判定時は `--paper-color white` / `black` / `#RRGGBB` を指定する。用紙レイヤーとプレビューで色を一致させる。
+
+`clipparse`・CLIPテンプレート・用紙色解析は `vendor/png2clip/` に同梱済み。フォント本体は含まない。フォントは `vendor/png2clip/fonts.ini` で設定する。導入方法はリポジトリの `README.md` を参照する。`E:\png2clip` の存在は不要。Web UI は起動しない。Python の依存パッケージは `requirements.txt` を参照する。元画像は `OUTPUT_DIR/source.png` に複製される。
+
+## Codex判定
+
+[Codex判定の手順](references/codex-mode.md) を読む。Codexが画像を目視して `panels.json`、`inventory.json`、`speech_shapes.json`、`codex_text.json` を作る。`prepare --panels` と `build` を使う。コマ検出・OCR・書体判定のローカルモデルはこのブランチでは使わない。フォントファイルとPython依存、`clipparse` は必要。文字の曖昧な箇所は推測せずユーザーに確認する。
 
 ## 手順
 
 最初に `scripts/png2clip.py check-fonts` を実行し、`fonts.ini` で指定した5書体が利用可能か確認する。不足があれば勝手に代替・ダウンロードせず、ユーザーにインストールを勧めるか、使用したい既存フォントを指定してもらう。`vendor/png2clip/fonts.ini` の該当項目をファイル名または絶対パスに変更して再確認する。Windows ではユーザー別インストール先とシステムのフォントフォルダも検索する。アンチック体は `mincho` として扱う。
 
-1. `scripts/png2clip.py prepare INPUT.png OUTPUT_DIR` でコマの順序、座標、参照画像を作る。自動検出が使えない場合やコマを修正したい場合は `--panels panels.json` を渡す。JSON はページ座標の `[{"x":0,"y":0,"width":100,"height":100,"polygons":[[[0,0],[100,0],[100,100],[0,100]]]}]`。`polygons` は省略できる。
+1. 元画像を見て読順にコマ座標を `panels.json` に記録する。`scripts/png2clip.py prepare INPUT.png OUTPUT_DIR --panels panels.json` で参照画像を作る。JSON はページ座標の `[{"x":0,"y":0,"width":100,"height":100,"polygons":[[[0,0],[100,0],[100,100],[0,100]]]}]`。`polygons` は省略できる。
 2. エージェントがページ全体と各 `panel_XX/reference.png` を `view_image` で見て、**コマごとに要素を1個ずつ数える**。`inventory.json` の各コマの `elements` に要素名を列挙し、確認後に `reviewed` を `true` にする。`reference.png` の余白に写った隣のコマの要素は数えない。境界や重なりが曖昧なら元ページとコマ多角形を照合する。推測で全4層を埋めない。
-3. 要素が1個以上あるカテゴリだけ、Codex の組み込み画像編集 `image_gen` を使い、同じ構図・縦横比の透過PNGを **レイヤーごとに1回ずつ** 作る。プロンプトにはその層の列挙した要素と個数を入れ、他のカテゴリの要素を含めない。画像編集結果は `scripts/png2clip.py import-layer OUTPUT_DIR PANEL_NUMBER LAYER_NAME GENERATED.png` で取り込む。寸法が違い、縦横比の差が2%以内なら `--resize` で合わせてから画像を確認する。位置がずれていれば再編集する。
+3. 要素が1個以上あるカテゴリだけ、Codex の組み込み画像編集 `image_gen` を使い、同じ構図・縦横比の透過PNGを作る。プロンプトにはその層の列挙した要素と個数を入れ、他のカテゴリの要素を含めない。複数の要素が重なる場合は、必要に応じて個別に抽出・修正してから統合する。画像編集結果は `scripts/png2clip.py import-layer OUTPUT_DIR PANEL_NUMBER LAYER_NAME GENERATED.png` で取り込む。寸法が違い、縦横比の差が2%以内なら `--resize` で合わせてから画像を確認する。位置がずれていれば再編集する。
    吹き出しは後述の「編集可能な文字」手順を優先し、文字入り画像をそのまま取り込まない。吹き出し形状の数は `inventory.json` の吹き出し層の要素数と合わせる。
 4. `1_SPEECH_BALLOONS.png` = 文字を消した吹き出し・漫符、CLIPの同層直上 = 編集可能な文字、`2_FOREGROUND.png` = 独立した前景物体、`3_CHARACTERS.png` = 主体人物・所持品・騎乗動物・乗り物、`4_BACKGROUND.png` = 背景・モブ・集中線・スピード線。所持品・騎乗物は関連する主体と同じ層に置き、数えるときは別要素として記録する。背景の場面は1要素、独立したモブや効果線のまとまりは別要素として記録する。要素のない層はファイルを作らない。透明な余白を保ち、前景と人物の境界、細い線を参照と照合する。
 5. 背景層は人物や吹き出しに隠れた部分を自然につなげる。編集時は元のコマ画像を参照し、構図、線画、文字を維持するよう指定する。各層のアルファは実際の透明度を持つこと。被写体がコマ枠を越える場合、`reference.png` に含まれる余白まで被写体を残す。
@@ -27,8 +33,8 @@ description: 漫画ページ画像をコマごとに4種類の透過レイヤー
 
 吹き出し層は大まかな矩形・楕円をそのままアルファにせず、消字後の画像から内側と輪郭を検出して周囲の背景画素を透過させる。人物・前景などの透過層も、生成時に薄い半透明の縁を除去する。`4_BACKGROUND` はコマを覆うベース層なので、この縁取り処理の対象外。検出結果を元画像と見比べ、吹き出しの尻尾や細い線が欠けた場合は画像編集で正しい透過PNGに修正する。
 
-吹き出しとナレーション枠をページ座標の `speech_shapes.json` に記録し、文字のある領域だけ `text_box: [left,top,right,bottom]` を付ける。漫符など文字でない領域は `"ocr": false` とする。元ページを参照画像に画像編集機能で**文字だけを消した同寸法のページ**を生成し、`OUTPUT_DIR/speech_clean_page.png` に保存する。吹き出し内側の色・輪郭・尻尾を保ち、文字消去専用の別レイヤーは作らない。`scripts/png2clip.py extract-speech OUTPUT_DIR OUTPUT_DIR/speech_shapes.json --clean-page OUTPUT_DIR/speech_clean_page.png` で透過吹き出し層を作る。元画像を使ってローカルHayai OCRと書体判定を実行し、`build` 時に `clipparse` のネイティブCLIP STUDIOテキストレイヤーを吹き出し層の上へ配置する。結果は `ocr.json` に記録する。誤読や文字位置は `text_corrections.json` で補正する。値はOCRの行数に対応する文字列配列、または `{"lines":[{"text":"...","bounds":[left,top,right,bottom]}]}` のページ座標で指定する。画像編集の吹き出し画像だけでは文字レイヤーにならないため、必ず `build` とCLIP検証まで実行する。
+吹き出しとナレーション枠をページ座標の `speech_shapes.json` に記録し、文字のある領域だけ `text_box: [left,top,right,bottom]` を付ける。漫符など文字でない領域は `"ocr": false` とする。元ページを参照画像に画像編集機能で**文字だけを消した同寸法のページ**を生成し、`OUTPUT_DIR/speech_clean_page.png` に保存する。吹き出し内側の色・輪郭・尻尾を保ち、文字消去専用の別レイヤーは作らない。`scripts/png2clip.py extract-speech OUTPUT_DIR OUTPUT_DIR/speech_shapes.json --clean-page OUTPUT_DIR/speech_clean_page.png` で透過吹き出し層を作る。Codexが元画像から文字・方向・書体・行座標を判断し、`codex_text.json` に記録する。`build` 時に `clipparse` のネイティブCLIP STUDIOテキストレイヤーを吹き出し層の上へ配置する。結果は `ocr.json` に記録する。誤読や文字位置は `codex_text.json` を修正する。画像編集の吹き出し画像だけでは文字レイヤーにならないため、必ず `build` とCLIP検証まで実行する。
 
 `--margin` は参照画像に含めるコマ外余白のピクセル数。コマから大きく飛び出す対象がある場合は増やす。編集対象は切り抜いた参照画像と同じ寸法。`manifest.json` は出力内の `source.png` の絶対パスを記録する。
 
-画像編集ツールはPNGの正確な寸法や局所一致を保証しない。`import-layer` は既存ファイルを上書きしない。修正版を取り込む時のみ `--replace` を使う。GPUや推論パッケージがない場合は `--panels` でコマ位置を指定できる。
+画像編集ツールはPNGの正確な寸法や局所一致を保証しない。`import-layer` は既存ファイルを上書きしない。修正版を取り込む時のみ `--replace` を使う。`--panels` は必須。

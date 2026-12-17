@@ -3,7 +3,6 @@
 import argparse
 import json
 import math
-import os
 import sys
 from pathlib import Path
 
@@ -29,28 +28,6 @@ def source_modules():
             sys.path.insert(0, str(path))
 
 
-def detect_panels(image, sensitivity):
-    from panel_detection import reading_order
-
-    panels = []
-    failures = []
-    try:
-        from koharu_detection import detect_with_objects
-        panels, _ = detect_with_objects(image, sensitivity)
-    except Exception as error:
-        failures.append(f"Koharu: {error}")
-    try:
-        from panel_fusion import fuse
-        from rtdetr_detection import detect_with_objects
-        other, _ = detect_with_objects(image, sensitivity)
-        panels = fuse(panels, other, image.size, image)
-    except Exception as error:
-        failures.append(f"RT-DETR: {error}")
-    if not panels:
-        raise RuntimeError("No panels detected; use --panels. " + " / ".join(failures))
-    return [panel.as_dict() for panel in reading_order(panels)], failures
-
-
 def normalize_panel(panel, size):
     width, height = size
     left = int(panel["x"])
@@ -69,25 +46,59 @@ def normalize_panel(panel, size):
             "polygons": polygons}
 
 
-def page_layout(image, mode, preset, web_max_width, web_max_height):
+def transform_paper_style(style, input_size, output_size, scale, offset_x, offset_y):
+    if style["kind"] != "gradient":
+        return style
+    axis = 1 if style["axis"] == "vertical" else 0
+    original_length = max(1, input_size[axis] - 1)
+    output_length = max(1, output_size[axis] - 1)
+    offset = offset_y if axis else offset_x
+    position = lambda value: (value * original_length * scale + offset) / output_length
+    transformed = dict(style)
+    transformed["start"] = position(style["start"])
+    transformed["end"] = position(style["end"])
+    transformed["stops"] = [[position(item[0]), item[1]] for item in style.get("stops", [])]
+    return transformed
+
+
+def page_layout(image, mode, preset, web_max_width, web_max_height, content_bounds=None, paper_style=None):
     if mode == "original":
         return image, 1.0, 0, 0, 350
+    source_modules()
+    from paper import make_paper
+
+    left, top, right, bottom = content_bounds or (0, 0, image.width, image.height)
+    content = image.crop((left, top, right, bottom))
     if mode == "web":
-        scale = min(1.0, web_max_width / image.width, web_max_height / image.height)
-        size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
-        return image.resize(size, Image.Resampling.LANCZOS), scale, 0, 0, 72
+        padding = 5
+        scale = min(1.0, (web_max_width - 2 * padding) / content.width,
+                    (web_max_height - 2 * padding) / content.height)
+        resized = content.resize((max(1, round(content.width * scale)),
+                                  max(1, round(content.height * scale))), Image.Resampling.LANCZOS)
+        size = (resized.width + 2 * padding, resized.height + 2 * padding)
+        offset_x = padding - round(left * scale)
+        offset_y = padding - round(top * scale)
+        style = transform_paper_style(paper_style or {"kind": "white"}, image.size, size,
+                                      scale, offset_x, offset_y)
+        page = make_paper(size, style)
+        page.alpha_composite(resized, (padding, padding))
+        return page, scale, offset_x, offset_y, 72
     millimetre_width, millimetre_height, bleed, dpi = PRINT_PRESETS[preset]
     size = (round((millimetre_width + 2 * bleed) * dpi / 25.4),
             round((millimetre_height + 2 * bleed) * dpi / 25.4))
     safe_size = (round(millimetre_width * dpi / 25.4),
                  round(millimetre_height * dpi / 25.4))
-    scale = min(safe_size[0] / image.width, safe_size[1] / image.height)
-    resized = image.resize((max(1, round(image.width * scale)),
-                            max(1, round(image.height * scale))), Image.Resampling.LANCZOS)
-    offset_x = (size[0] - resized.width) // 2
-    offset_y = (size[1] - resized.height) // 2
-    page = Image.new("RGBA", size, "white")
-    page.alpha_composite(resized, (offset_x, offset_y))
+    scale = min(safe_size[0] / content.width, safe_size[1] / content.height)
+    resized = content.resize((max(1, round(content.width * scale)),
+                              max(1, round(content.height * scale))), Image.Resampling.LANCZOS)
+    placement_x = (size[0] - resized.width) // 2
+    placement_y = (size[1] - resized.height) // 2
+    offset_x = placement_x - round(left * scale)
+    offset_y = placement_y - round(top * scale)
+    style = transform_paper_style(paper_style or {"kind": "white"}, image.size, size,
+                                  scale, offset_x, offset_y)
+    page = make_paper(size, style)
+    page.alpha_composite(resized, (placement_x, placement_y))
     return page, scale, offset_x, offset_y, dpi
 
 
@@ -117,23 +128,45 @@ def prepare(args):
     web_max_height = getattr(args, "web_max_height", 1920)
     if mode not in ("original", "web", "manuscript") or (mode == "manuscript" and preset not in PRINT_PRESETS):
         raise ValueError("Invalid page mode or manuscript preset")
-    if web_max_width < 1 or web_max_height < 1:
-        raise ValueError("Web maximum dimensions must be positive")
-    if args.panels:
-        raw_panels = json.loads(args.panels.read_text(encoding="utf-8"))
-        if isinstance(raw_panels, dict):
-            raw_panels = raw_panels["panels"]
-        from_source = False
-        failures = []
-    else:
-        source_modules()
-        raw_panels, failures = detect_panels(original, args.sensitivity)
-        from_source = True
+    if web_max_width <= 10 or web_max_height <= 10:
+        raise ValueError("Web maximum dimensions must exceed the 5-pixel padding on each side")
+    if not args.panels:
+        raise ValueError("Codex panel coordinates are required: prepare ... --panels panels.json")
+    raw_panels = json.loads(args.panels.read_text(encoding="utf-8"))
+    if isinstance(raw_panels, dict):
+        raw_panels = raw_panels["panels"]
     if not raw_panels:
         raise ValueError("No panels supplied")
     source_panels = [normalize_panel(panel, original.size) for panel in raw_panels]
+    source_modules()
+    from paper import analyze
+
+    paper_color = getattr(args, "paper_color", "auto")
+    if paper_color == "auto":
+        paper_style = analyze(original, source_panels)
+    elif paper_color in ("white", "black"):
+        paper_style = {"kind": paper_color}
+    elif len(paper_color) == 7 and paper_color.startswith("#") and all(
+            character in "0123456789abcdefABCDEF" for character in paper_color[1:]):
+        paper_style = {"kind": "manual", "color": paper_color}
+    else:
+        raise ValueError(f"Invalid paper color: {paper_color}")
+    content_bounds = (min(panel["x"] for panel in source_panels),
+                      min(panel["y"] for panel in source_panels),
+                      max(panel["x"] + panel["width"] for panel in source_panels),
+                      max(panel["y"] + panel["height"] for panel in source_panels))
+    extra_bounds = getattr(args, "content_bounds", None)
+    if extra_bounds is not None:
+        left, top, right, bottom = extra_bounds
+        if not (0 <= left < right <= original.width and 0 <= top < bottom <= original.height):
+            raise ValueError(f"Invalid content bounds: {extra_bounds}")
+        content_bounds = (min(content_bounds[0], left), min(content_bounds[1], top),
+                          max(content_bounds[2], right), max(content_bounds[3], bottom))
     image, scale, offset_x, offset_y, dpi = page_layout(
-        original, mode, preset, web_max_width, web_max_height)
+        original, mode, preset, web_max_width, web_max_height, content_bounds, paper_style)
+    if mode != "original":
+        paper_style = transform_paper_style(paper_style, original.size, image.size,
+                                            scale, offset_x, offset_y)
     panels = [transform_panel(panel, scale, offset_x, offset_y, image.size)
               for panel in source_panels]
     destination.mkdir(parents=True, exist_ok=True)
@@ -153,10 +186,12 @@ def prepare(args):
                         "panel": panel})
     manifest = {"source": str((destination / "source.png").resolve()), "size": list(image.size),
                 "input_size": list(original.size), "mode": mode,
+                "content_bounds": list(content_bounds),
+                "paper_style": paper_style,
                 "preset": preset if mode == "manuscript" else None, "dpi": dpi,
                 "scale": scale, "offset": [offset_x, offset_y],
                 "margin": margin, "panels": records,
-                "detection_warnings": failures if from_source else []}
+                "detection_warnings": []}
     (destination / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     inventory = {"panels": {record["folder"]: {"reviewed": False,
                                                "elements": {layer: [] for layer in LAYERS}}
@@ -343,6 +378,51 @@ def extract_speech(args):
         print(f"Extracted {target}")
 
 
+def codex_text_layout(item, box, dpi, key):
+    from text_layout import TextLine, fit_layout
+    from fonts import FONT_FILES, resolve_font
+
+    if not isinstance(item, dict) or item.get("direction") not in ("vertical", "horizontal"):
+        raise ValueError(f"Invalid Codex text direction: {key}")
+    if not isinstance(item.get("font_category"), str) or item["font_category"] not in FONT_FILES:
+        raise ValueError(f"Invalid Codex font_category: {key}")
+    lines_data = item.get("lines")
+    if not isinstance(lines_data, list) or not lines_data:
+        raise ValueError(f"Missing Codex text lines: {key}")
+    lines = []
+    for line in lines_data:
+        if not isinstance(line, dict) or not isinstance(line.get("text"), str) or not line["text"]:
+            raise ValueError(f"Invalid Codex text line: {key}")
+        bounds = line.get("bounds")
+        if (not isinstance(bounds, list) or len(bounds) != 4
+                or not all(isinstance(value, (int, float)) for value in bounds)
+                or not (box[0] <= bounds[0] < bounds[2] <= box[2]
+                        and box[1] <= bounds[1] < bounds[3] <= box[3])):
+            raise ValueError(f"Invalid Codex text bounds: {key}")
+        lines.append(TextLine(line["text"], tuple(
+            value - (box[0] if index % 2 == 0 else box[1])
+            for index, value in enumerate(bounds))))
+    colours = []
+    for name, default in (("colour", [0, 0, 0]), ("background", [255, 255, 255])):
+        colour = item.get(name, default)
+        if (not isinstance(colour, list) or len(colour) != 3
+                or not all(isinstance(value, int) and 0 <= value <= 255 for value in colour)):
+            raise ValueError(f"Invalid Codex {name}: {key}")
+        colours.append(tuple(colour))
+    font = resolve_font(item["font_category"])
+    layout = fit_layout(lines, item["direction"], font, *colours, dpi)
+    requested_size = item.get("font_size_px")
+    if requested_size is not None:
+        if (not isinstance(requested_size, (int, float)) or not math.isfinite(requested_size)
+                or not 4 <= requested_size <= 512):
+            raise ValueError(f"Invalid Codex font_size_px: {key}")
+        layout.font_size_px = float(requested_size)
+        for line in layout.lines:
+            line.font_size_px = float(requested_size)
+            line.tracking_px = 0.0
+    return layout
+
+
 def recognize_text(destination, manifest):
     shapes_path = destination / "speech_shapes.json"
     if not shapes_path.is_file():
@@ -350,21 +430,24 @@ def recognize_text(destination, manifest):
     shapes = json.loads(shapes_path.read_text(encoding="utf-8"))
     if not any(region.get("ocr") is not False for regions in shapes.values() for region in regions):
         return {}, []
-    os.environ["HF_HOME"] = str(destination / ".hf-cache")
-    from text_layout import TextLine, fit_layout, translate_layout, unify_text_layout
-    from text_recognition import PrintedTextRecognizer
+    from text_layout import translate_layout, unify_text_layout
 
-    corrections_path = destination / "text_corrections.json"
-    corrections = (json.loads(corrections_path.read_text(encoding="utf-8"))
-                   if corrections_path.is_file() else {})
-    os.environ["PNG2CLIP_SIGLIP_CONFIG"] = str(
-        BUNDLED_ROOT / "models" / "hayai-ocr-v2.7-supernova" / "siglip2_config.json")
-    recognizer = PrintedTextRecognizer()
+    manual_path = destination / "codex_text.json"
+    if not manual_path.is_file():
+        raise FileNotFoundError(f"Codex text specification not found: {manual_path}")
+    manual = json.loads(manual_path.read_text(encoding="utf-8"))
+    if not isinstance(manual, dict):
+        raise ValueError("codex_text.json must be an object keyed by speech region")
+    expected = {f"{record['folder']}_{number:02d}"
+                for record in manifest["panels"]
+                for number, region in enumerate(shapes.get(record["folder"], []), 1)
+                if region.get("ocr") is not False}
+    if set(manual) != expected:
+        raise ValueError(f"codex_text.json region mismatch: missing={sorted(expected - set(manual))}, "
+                         f"extra={sorted(set(manual) - expected)}")
     clean_page = destination / "speech_clean_page.png"
     if not clean_page.is_file():
         raise FileNotFoundError("speech_clean_page.png is required for editable text; create it with image editing")
-    with Image.open(manifest["source"]) as opened:
-        original = opened.convert("RGB")
     layouts = {}
     reports = []
     for record in manifest["panels"]:
@@ -380,24 +463,8 @@ def recognize_text(destination, manifest):
             box = region.get("text_box")
             if not box or not (left <= box[0] < box[2] <= right and top <= box[1] < box[3] <= bottom):
                 raise ValueError(f"Invalid text_box: {folder_name} {number}")
-            crop = original.crop(box)
-            layout = recognizer.recognize(crop, manifest.get("dpi", 350))
             key = f"{folder_name}_{number:02d}"
-            replacement = corrections.get(key)
-            if isinstance(replacement, dict):
-                font = {"path": layout.font_path, "name": layout.font_name,
-                        "postscript": layout.postscript_name, "category": layout.font_category}
-                lines = [TextLine(item["text"], tuple(value - (box[0] if index % 2 == 0 else box[1])
-                                                for index, value in enumerate(item["bounds"])))
-                         for item in replacement["lines"]]
-                layout = fit_layout(lines, layout.direction, font, layout.colour, layout.background,
-                                    manifest.get("dpi", 350))
-            elif replacement is not None:
-                lines = replacement if isinstance(replacement, list) else [replacement]
-                if len(lines) != len(layout.lines) or any(not isinstance(line, str) or not line for line in lines):
-                    raise ValueError(f"Text correction must match OCR line count: {key}")
-                for line, replacement_text in zip(layout.lines, lines):
-                    line.text = replacement_text
+            layout = codex_text_layout(manual[key], box, manifest.get("dpi", 350), key)
             layout = unify_text_layout(translate_layout(layout, box[0], box[1]))
             panel_layouts.append((key, layout))
             reports.append({"region": key, "text_box": box, **layout.to_dict()})
@@ -470,7 +537,11 @@ def assemble(destination, manifest):
         if not members and not panel_overflow:
             raise ValueError(f"Panel has no layers: {folder}")
     overflow = [layer for panel_layers in reversed(overflow_by_panel) for layer in panel_layers]
-    composite = Image.new("RGBA", size, "white")
+    source_modules()
+    from paper import make_paper
+
+    composite = (make_paper(size, manifest["paper_style"]) if "paper_style" in manifest
+                 else Image.new("RGBA", size, original.getpixel((0, 0))))
     for _, mask, members, _ in reversed(panel_groups):
         panel_composite = Image.new("RGBA", size)
         for _, layer in members:
@@ -500,7 +571,11 @@ def export_clip(destination, manifest, panel_groups, overflow, composite, text_l
         root = clip.db.execute("SELECT CanvasRootFolder FROM Canvas").fetchone()[0]
         resize_canvas(clip.db, *manifest["size"], dpi=manifest.get("dpi", 350))
         clip.externals = []
-        paper = Image.new("RGBA", tuple(manifest["size"]), "white")
+        from paper import make_paper
+
+        paper = (make_paper(tuple(manifest["size"]), manifest["paper_style"])
+                 if "paper_style" in manifest else Image.new("RGBA", tuple(manifest["size"]),
+                                                              composite.getpixel((0, 0))))
         add_layer(clip, 3, "用紙", np.asarray(paper).copy(), parent=root, after=0)
         with Image.open(manifest["source"]) as opened:
             source_pixels = np.asarray(opened.convert("RGBA")).copy()
@@ -577,7 +652,7 @@ def build(args):
     with Image.open(manifest["source"]) as opened:
         difference = ImageChops.difference(composite.convert("RGB"), opened.convert("RGB"))
     error = sum(ImageStat.Stat(difference).mean) / 3
-    report = {"panel_count": len(groups), "element_counts": counts,
+    report = {"panel_count": len(groups), "text_source": "codex", "element_counts": counts,
               "overflow_layers": [name for name, _ in overflow],
               "omitted_layers": omitted_layers,
               "mean_rgb_error": round(error, 3), "clip": "page.clip", "preview": "preview.png"}
@@ -588,7 +663,7 @@ def build(args):
 
 def check_fonts():
     source_modules()
-    from text_recognition import FONT_FILES, resolve_font
+    from fonts import FONT_FILES, resolve_font
 
     missing = []
     for category in FONT_FILES:
@@ -611,13 +686,14 @@ def main():
     prep = commands.add_parser("prepare")
     prep.add_argument("input", type=Path)
     prep.add_argument("output", type=Path)
-    prep.add_argument("--panels", type=Path)
+    prep.add_argument("--panels", type=Path, required=True)
     prep.add_argument("--margin", type=int, default=48)
-    prep.add_argument("--sensitivity", type=int, default=20)
     prep.add_argument("--mode", choices=("original", "web", "manuscript"), default="original")
     prep.add_argument("--preset", choices=tuple(PRINT_PRESETS), default="B5-mono")
     prep.add_argument("--web-max-width", type=int, default=1080)
     prep.add_argument("--web-max-height", type=int, default=1920)
+    prep.add_argument("--content-bounds", nargs=4, type=int, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"))
+    prep.add_argument("--paper-color", default="auto", metavar="auto|white|black|#RRGGBB")
     built = commands.add_parser("build")
     built.add_argument("output", type=Path)
     imported = commands.add_parser("import-layer")
@@ -634,8 +710,8 @@ def main():
     speech.add_argument("--clean-page", type=Path)
     args = parser.parse_args()
     if args.command == "prepare":
-        if args.margin < 0 or not 0 <= args.sensitivity <= 100:
-            parser.error("Margin must be nonnegative and sensitivity must be 0..100")
+        if args.margin < 0:
+            parser.error("Margin must be nonnegative")
         prepare(args)
     elif args.command == "check-fonts":
         check_fonts()

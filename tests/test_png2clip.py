@@ -24,6 +24,25 @@ def write_inventory(destination, records, present_layers):
 
 
 class LayerAssemblyTests(unittest.TestCase):
+    def test_prepare_requires_codex_panel_coordinates(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.png"
+            Image.new("RGBA", (20, 10), "white").save(source)
+            args = type("Args", (), {"input": source, "output": Path(temporary) / "output",
+                                     "panels": None})()
+            with self.assertRaisesRegex(ValueError, "--panels"):
+                MODULE.prepare(args)
+
+    def test_editable_text_requires_codex_specification(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary)
+            (destination / "speech_shapes.json").write_text(
+                json.dumps({"panel_01": [{"text_box": [0, 0, 10, 10]}]}), encoding="utf-8")
+            manifest = {"panels": [{"folder": "panel_01", "bounds": [0, 0, 10, 10]}]}
+            MODULE.source_modules()
+            with self.assertRaisesRegex(FileNotFoundError, "codex_text.json"):
+                MODULE.recognize_text(destination, manifest)
+
     def test_speech_mask_follows_outline_instead_of_rough_ellipse(self):
         source = Image.new("RGBA", (64, 64), (240, 180, 80, 255))
         ImageDraw.Draw(source).ellipse((10, 10, 53, 53), fill="white", outline="black", width=2)
@@ -143,7 +162,7 @@ class LayerAssemblyTests(unittest.TestCase):
             panel_file.write_text(json.dumps([{"x": 2, "y": 1, "width": 8, "height": 6}]), encoding="utf-8")
             destination = base / "output"
             args = type("Args", (), {"input": source, "output": destination, "panels": panel_file,
-                                     "margin": 2, "sensitivity": 20})()
+                                     "margin": 2})()
             MODULE.prepare(args)
             with Image.open(destination / "panel_01" / "reference.png") as reference:
                 self.assertEqual(reference.size, (12, 9))
@@ -154,7 +173,7 @@ class LayerAssemblyTests(unittest.TestCase):
             inventory = json.loads((destination / "inventory.json").read_text(encoding="utf-8"))
             self.assertFalse(inventory["panels"]["panel_01"]["reviewed"])
 
-    def test_web_prepare_fits_page_without_padding_or_upscaling(self):
+    def test_web_prepare_crops_to_panels_with_five_pixel_padding(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
             source = base / "source.png"
@@ -164,14 +183,15 @@ class LayerAssemblyTests(unittest.TestCase):
                               encoding="utf-8")
             destination = base / "output"
             args = type("Args", (), {"input": source, "output": destination, "panels": panels,
-                                     "margin": 10, "sensitivity": 20, "mode": "web",
+                                     "margin": 10, "mode": "web",
                                      "web_max_width": 100, "web_max_height": 100})()
             MODULE.prepare(args)
             manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["size"], [100, 50])
+            self.assertEqual(manifest["size"], [100, 55])
             self.assertEqual(manifest["dpi"], 72)
-            self.assertEqual(manifest["panels"][0]["panel"]["x"], 10)
-            self.assertEqual(manifest["panels"][0]["bounds"], [5, 0, 65, 35])
+            self.assertEqual(manifest["content_bounds"], [20, 10, 120, 60])
+            self.assertEqual(manifest["panels"][0]["panel"]["x"], 5)
+            self.assertEqual(manifest["panels"][0]["bounds"], [0, 0, 100, 55])
             with Image.open(destination / "source_original.png") as preserved:
                 self.assertEqual(preserved.size, (200, 100))
             write_inventory(destination, manifest["panels"], {"panel_01": {"4_BACKGROUND"}})
@@ -184,13 +204,180 @@ class LayerAssemblyTests(unittest.TestCase):
             try:
                 self.assertEqual(clip.db.execute(
                     "SELECT CanvasWidth, CanvasHeight, CanvasResolution FROM Canvas"
-                ).fetchone(), (100, 50, 72))
+                ).fetchone(), (100, 55, 72))
             finally:
                 clip.close()
             page, scale, offset_x, offset_y, dpi = MODULE.page_layout(
                 Image.new("RGBA", (20, 10)), "web", "B5-mono", 100, 100)
             self.assertEqual((page.size, scale, offset_x, offset_y, dpi),
-                             ((20, 10), 1.0, 0, 0, 72))
+                             ((30, 20), 1.0, 5, 5, 72))
+
+    def test_web_content_bounds_include_protruding_art(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / "source.png"
+            Image.new("RGBA", (200, 100), "white").save(source)
+            panels = base / "panels.json"
+            panels.write_text(json.dumps([{"x": 20, "y": 10, "width": 100, "height": 50}]),
+                              encoding="utf-8")
+            destination = base / "output"
+            args = type("Args", (), {"input": source, "output": destination, "panels": panels,
+                                     "margin": 10, "mode": "web",
+                                     "content_bounds": [0, 5, 130, 70],
+                                     "web_max_width": 200, "web_max_height": 100})()
+            MODULE.prepare(args)
+            manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["content_bounds"], [0, 5, 130, 70])
+            self.assertEqual(manifest["size"], [140, 75])
+            self.assertEqual(manifest["panels"][0]["panel"]["x"], 25)
+            self.assertEqual(manifest["panels"][0]["panel"]["y"], 10)
+
+    def test_web_uses_union_of_all_panels(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / "source.png"
+            Image.new("RGBA", (200, 120), "white").save(source)
+            panels = base / "panels.json"
+            panels.write_text(json.dumps([
+                {"x": 20, "y": 10, "width": 40, "height": 30},
+                {"x": 100, "y": 60, "width": 40, "height": 30},
+            ]), encoding="utf-8")
+            destination = base / "output"
+            args = type("Args", (), {"input": source, "output": destination, "panels": panels,
+                                     "margin": 0, "mode": "web"})()
+            MODULE.prepare(args)
+            manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["content_bounds"], [20, 10, 140, 90])
+            self.assertEqual(manifest["size"], [130, 90])
+            self.assertEqual([record["panel"]["x"] for record in manifest["panels"]], [5, 85])
+
+    def test_manuscript_prepare_centers_panel_bounds_not_original_margins(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / "source.png"
+            Image.new("RGBA", (200, 100), "white").save(source)
+            panels = base / "panels.json"
+            panels.write_text(json.dumps([{"x": 20, "y": 10, "width": 100, "height": 50}]),
+                              encoding="utf-8")
+            destination = base / "output"
+            args = type("Args", (), {"input": source, "output": destination, "panels": panels,
+                                     "margin": 0, "mode": "manuscript",
+                                     "preset": "A6-color"})()
+            MODULE.prepare(args)
+            manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+            panel = manifest["panels"][0]["panel"]
+            self.assertEqual(manifest["content_bounds"], [20, 10, 120, 60])
+            self.assertEqual(panel["width"], round(100 * manifest["scale"]))
+            self.assertAlmostEqual(panel["x"] + panel["width"] / 2,
+                                   manifest["size"][0] / 2, delta=1)
+            self.assertAlmostEqual(panel["y"] + panel["height"] / 2,
+                                   manifest["size"][1] / 2, delta=1)
+
+    def test_paper_color_auto_detects_black_and_gradient(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            panels = base / "panels.json"
+            panels.write_text(json.dumps([{"x": 20, "y": 20, "width": 60, "height": 60}]),
+                              encoding="utf-8")
+            for name in ("black", "gradient"):
+                source = base / f"{name}.png"
+                image = Image.new("RGBA", (100, 100), "black")
+                if name == "gradient":
+                    for position in range(100):
+                        ImageDraw.Draw(image).line((0, position, 99, position),
+                                                    fill=(position * 255 // 99,) * 3 + (255,))
+                ImageDraw.Draw(image).rectangle((20, 20, 79, 79), fill="white")
+                image.save(source)
+                destination = base / name
+                args = type("Args", (), {"input": source, "output": destination, "panels": panels,
+                                         "margin": 0, "mode": "web"})()
+                MODULE.prepare(args)
+                manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["paper_style"]["kind"], name)
+                with Image.open(destination / "source.png") as prepared:
+                    self.assertEqual(prepared.getpixel((0, 0))[3], 255)
+                    from paper import make_paper
+
+                    paper = make_paper(tuple(manifest["size"]), manifest["paper_style"])
+                    self.assertEqual(prepared.getpixel((0, 0)), paper.getpixel((0, 0)))
+                    if name == "black":
+                        self.assertEqual(prepared.getpixel((0, 0)), (0, 0, 0, 255))
+                    else:
+                        self.assertLess(prepared.getpixel((0, 0))[0],
+                                        prepared.getpixel((0, prepared.height - 1))[0])
+
+    def test_original_mode_retains_full_input_size(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / "source.png"
+            Image.new("RGBA", (200, 100), "black").save(source)
+            panels = base / "panels.json"
+            panels.write_text(json.dumps([{"x": 20, "y": 10, "width": 100, "height": 50}]),
+                              encoding="utf-8")
+            destination = base / "output"
+            args = type("Args", (), {"input": source, "output": destination, "panels": panels,
+                                     "margin": 0})()
+            MODULE.prepare(args)
+            manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["size"], [200, 100])
+            self.assertEqual(manifest["panels"][0]["panel"]["x"], 20)
+
+    def test_manual_paper_color_is_used_in_preview(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / "source.png"
+            Image.new("RGBA", (40, 30), "white").save(source)
+            panels = base / "panels.json"
+            panels.write_text(json.dumps([{"x": 10, "y": 5, "width": 20, "height": 20}]),
+                              encoding="utf-8")
+            destination = base / "output"
+            args = type("Args", (), {"input": source, "output": destination, "panels": panels,
+                                     "margin": 0, "mode": "web",
+                                     "paper_color": "#445566"})()
+            MODULE.prepare(args)
+            manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["paper_style"], {"kind": "manual", "color": "#445566"})
+            write_inventory(destination, manifest["panels"], {"panel_01": {"4_BACKGROUND"}})
+            with Image.open(destination / "panel_01" / "reference.png") as reference:
+                reference.save(destination / "panel_01" / "4_BACKGROUND.png")
+            MODULE.build(type("Args", (), {"output": destination})())
+            with Image.open(destination / "preview.png") as preview:
+                self.assertEqual(preview.getpixel((0, 0)), (68, 85, 102, 255))
+
+    def test_transparent_outer_page_uses_white_paper_and_tight_web_bounds(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / "source.png"
+            image = Image.new("RGBA", (100, 80), (0, 0, 0, 0))
+            ImageDraw.Draw(image).rectangle((20, 10, 79, 69), fill="white", outline="black")
+            image.save(source)
+            panels = base / "panels.json"
+            panels.write_text(json.dumps([{"x": 20, "y": 10, "width": 60, "height": 60}]),
+                              encoding="utf-8")
+            destination = base / "output"
+            args = type("Args", (), {"input": source, "output": destination, "panels": panels,
+                                     "margin": 0, "mode": "web"})()
+            MODULE.prepare(args)
+            manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["paper_style"]["kind"], "white")
+            self.assertEqual(manifest["size"], [70, 70])
+            self.assertEqual(manifest["panels"][0]["panel"]["x"], 5)
+            self.assertEqual(manifest["panels"][0]["panel"]["y"], 5)
+            with Image.open(destination / "source.png") as prepared:
+                self.assertEqual(prepared.getpixel((0, 0)), (255, 255, 255, 255))
+                self.assertEqual(prepared.getpixel((4, 35)), (255, 255, 255, 255))
+                self.assertEqual(prepared.getpixel((5, 35)), (0, 0, 0, 255))
+
+    def test_opaque_outer_page_is_analyzed_even_if_panel_is_transparent(self):
+        MODULE.source_modules()
+        from paper import analyze
+
+        panel = {"x": 20, "y": 20, "width": 60, "height": 60}
+        image = Image.new("RGBA", (100, 100), "black")
+        ImageDraw.Draw(image).rectangle((20, 20, 79, 79), fill=(0, 0, 0, 0))
+        self.assertEqual(analyze(image, [panel]), {"kind": "black"})
+        ImageDraw.Draw(image).rectangle((0, 0, 4, 99), fill=(0, 0, 0, 0))
+        self.assertEqual(analyze(image, [panel]), {"kind": "black"})
 
     def test_manuscript_layout_uses_trim_area_and_bleed(self):
         page, scale, offset_x, offset_y, dpi = MODULE.page_layout(
