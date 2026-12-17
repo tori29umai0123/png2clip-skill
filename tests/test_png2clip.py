@@ -51,6 +51,50 @@ class LayerAssemblyTests(unittest.TestCase):
             with self.assertRaisesRegex(FileNotFoundError, "codex_text.json"):
                 MODULE.recognize_text(destination, manifest)
 
+    def test_codex_ruby_is_attached_to_native_text_layout(self):
+        MODULE.source_modules()
+        specification = {"direction": "vertical", "font_category": "mincho",
+                         "font_size_px": 24,
+                         "lines": [{"text": "異民族", "bounds": [30, 20, 60, 100]}],
+                         "rubies": [{"start": 0, "length": 2, "text": "バルバロイ",
+                                     "bounds": [61, 20, 72, 70]}]}
+        layout = MODULE.codex_text_layout(specification, [20, 10, 80, 110], 72,
+                                          "panel_01_01")
+        self.assertEqual(layout.rubies, [{"start": 0, "length": 2,
+                                         "text": "バルバロイ", "bounds": (41, 10, 52, 60)}])
+        from clip_text import build_text_attributes
+        self.assertIn(b"\x13\x00\x00\x00", build_text_attributes(layout)[0])
+
+    def test_codex_ruby_rejects_invalid_base_range(self):
+        MODULE.source_modules()
+        specification = {"direction": "vertical", "font_category": "mincho",
+                         "lines": [{"text": "異民族", "bounds": [30, 20, 60, 100]}],
+                         "rubies": [{"start": 2, "length": 2, "text": "バルバロイ",
+                                     "bounds": [61, 20, 72, 70]}]}
+        with self.assertRaisesRegex(ValueError, "Invalid Codex ruby"):
+            MODULE.codex_text_layout(specification, [20, 10, 80, 110], 72,
+                                     "panel_01_01")
+
+    def test_vertical_punctuation_uses_supported_upright_glyphs(self):
+        MODULE.source_modules()
+        specification = {"direction": "vertical", "font_category": "mincho",
+                         "font_size_px": 32,
+                         "lines": [{"text": "あ。ー…、", "bounds": [10, 10, 44, 170]}]}
+        layout = MODULE.codex_text_layout(specification, [0, 0, 60, 180], 72,
+                                          "panel_01_01")
+        self.assertEqual(layout.lines[0].text, "あ︒ー︙︑")
+        from text_layout import render_layout
+        cache, origin = render_layout(layout)
+        page = Image.new("RGBA", (80, 200))
+        page.alpha_composite(cache, origin)
+        punctuation = page.getchannel("A").crop((10, 43, 44, 74)).getbbox()
+        self.assertIsNotNone(punctuation)
+        self.assertGreaterEqual(punctuation[0], 13)
+        specification["direction"] = "horizontal"
+        horizontal = MODULE.codex_text_layout(specification, [0, 0, 60, 180], 72,
+                                               "panel_01_01")
+        self.assertEqual(horizontal.lines[0].text, "あ。ー…、")
+
     def test_speech_mask_follows_outline_instead_of_rough_ellipse(self):
         source = Image.new("RGBA", (64, 64), (240, 180, 80, 255))
         ImageDraw.Draw(source).ellipse((10, 10, 53, 53), fill="white", outline="black", width=2)
@@ -60,6 +104,23 @@ class LayerAssemblyTests(unittest.TestCase):
         self.assertEqual(mask.getpixel((8, 8)), 0)
         self.assertEqual(mask.getpixel((32, 32)), 255)
         self.assertEqual(mask.getpixel((10, 32)), 255)
+
+    def test_speech_mask_discards_background_inside_coarse_rectangle(self):
+        source = Image.new("RGBA", (100, 100), (70, 70, 70, 255))
+        ImageDraw.Draw(source).ellipse((30, 20, 70, 80), fill="white", outline="black", width=3)
+        region = {"kind": "rectangle", "points": [0, 0, 95, 95],
+                  "text_box": [42, 35, 58, 65]}
+        mask = MODULE.speech_region_mask(source, region)
+        self.assertEqual(mask.getpixel((5, 5)), 0)
+        self.assertEqual(mask.getpixel((50, 50)), 255)
+        self.assertEqual(mask.getpixel((30, 50)), 255)
+
+    def test_speech_mask_never_uses_coarse_shape_when_interior_is_missing(self):
+        source = Image.new("RGBA", (40, 40), "black")
+        region = {"kind": "rectangle", "points": [5, 5, 35, 35],
+                  "text_box": [10, 10, 30, 30]}
+        with self.assertRaisesRegex(ValueError, "Speech interior was not found"):
+            MODULE.speech_region_mask(source, region)
 
     def test_handwritten_balloon_keeps_its_fill_without_ocr(self):
         source = Image.new("RGBA", (64, 64), (240, 180, 80, 255))

@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageStat
@@ -380,17 +381,18 @@ def speech_region_mask(source, region):
     else:
         text_box = region.get("text_box")
         if not text_box:
-            return rough
+            raise ValueError("Speech region needs text_box to find its interior")
         candidates = (grayscale > 180).astype("uint8")
         _, labels, stats, _ = cv2.connectedComponentsWithStats(candidates, 8)
         center_x = (text_box[0] + text_box[2]) // 2 - left
         center_y = (text_box[1] + text_box[3]) // 2 - top
         if not (0 <= center_x < candidates.shape[1] and 0 <= center_y < candidates.shape[0]):
-            return rough
+            raise ValueError("Speech text_box is outside the image")
         label = labels[center_y, center_x]
-        if label == 0 or not .2 * rough_crop.sum() <= stats[label, cv2.CC_STAT_AREA] <= 1.2 * rough_crop.sum():
-            return rough
-        refined = cv2.dilate((labels == label).astype("uint8"), np.ones((5, 5), "uint8"))
+        if label == 0 or stats[label, cv2.CC_STAT_AREA] < 16:
+            raise ValueError("Speech interior was not found; refine text_box or provide a corrected mask")
+        selected = ((labels == label) & rough_crop).astype("uint8")
+        refined = cv2.dilate(selected, np.ones((9, 9), "uint8")) & rough_crop.astype("uint8")
     result = Image.new("L", source.size)
     result.paste(Image.fromarray(refined * 255), (left, top))
     return result
@@ -505,6 +507,25 @@ def extract_speech(args):
         print(f"Extracted {target}")
 
 
+VERTICAL_FORMS = {"…": "︙", "‥": "︰", "。": "︒", "、": "︑",
+                  "〜": "︴", "～": "︴"}
+
+
+@lru_cache(maxsize=16)
+def font_codepoints(path):
+    from fontTools.ttLib import TTFont
+
+    with TTFont(path, lazy=True) as font:
+        return frozenset(font.getBestCmap() or {})
+
+
+def vertical_presentation(text, font_path):
+    supported = font_codepoints(font_path)
+    return "".join(VERTICAL_FORMS.get(character, character)
+                   if ord(VERTICAL_FORMS.get(character, character)) in supported else character
+                   for character in text)
+
+
 def codex_text_layout(item, box, dpi, key):
     from text_layout import TextLine, fit_layout
     from fonts import FONT_FILES, resolve_font
@@ -516,6 +537,7 @@ def codex_text_layout(item, box, dpi, key):
     lines_data = item.get("lines")
     if not isinstance(lines_data, list) or not lines_data:
         raise ValueError(f"Missing Codex text lines: {key}")
+    font = resolve_font(item["font_category"])
     lines = []
     for line in lines_data:
         if not isinstance(line, dict) or not isinstance(line.get("text"), str) or not line["text"]:
@@ -526,7 +548,9 @@ def codex_text_layout(item, box, dpi, key):
                 or not (box[0] <= bounds[0] < bounds[2] <= box[2]
                         and box[1] <= bounds[1] < bounds[3] <= box[3])):
             raise ValueError(f"Invalid Codex text bounds: {key}")
-        lines.append(TextLine(line["text"], tuple(
+        content = (vertical_presentation(line["text"], font["path"])
+                   if item["direction"] == "vertical" else line["text"])
+        lines.append(TextLine(content, tuple(
             value - (box[0] if index % 2 == 0 else box[1])
             for index, value in enumerate(bounds))))
     colours = []
@@ -536,7 +560,6 @@ def codex_text_layout(item, box, dpi, key):
                 or not all(isinstance(value, int) and 0 <= value <= 255 for value in colour)):
             raise ValueError(f"Invalid Codex {name}: {key}")
         colours.append(tuple(colour))
-    font = resolve_font(item["font_category"])
     layout = fit_layout(lines, item["direction"], font, *colours, dpi)
     requested_size = item.get("font_size_px")
     if requested_size is not None:
@@ -547,6 +570,31 @@ def codex_text_layout(item, box, dpi, key):
         for line in layout.lines:
             line.font_size_px = float(requested_size)
             line.tracking_px = 0.0
+    rubies = item.get("rubies", [])
+    if not isinstance(rubies, list):
+        raise ValueError(f"Invalid Codex rubies: {key}")
+    body = layout.text
+    for ruby in rubies:
+        if not isinstance(ruby, dict):
+            raise ValueError(f"Invalid Codex ruby: {key}")
+        start, length, reading, bounds = (ruby.get(name) for name in
+                                          ("start", "length", "text", "bounds"))
+        if (not isinstance(start, int) or isinstance(start, bool)
+                or not isinstance(length, int) or isinstance(length, bool)
+                or start < 0 or length < 1 or start + length > len(body)
+                or "\r" in body[start:start + length] or "\n" in body[start:start + length]
+                or not isinstance(reading, str) or not reading
+                or not isinstance(bounds, list) or len(bounds) != 4
+                or not all(isinstance(value, (int, float)) and math.isfinite(value)
+                           for value in bounds)
+                or not (box[0] <= bounds[0] < bounds[2] <= box[2]
+                        and box[1] <= bounds[1] < bounds[3] <= box[3])):
+            raise ValueError(f"Invalid Codex ruby: {key}")
+        if item["direction"] == "vertical":
+            reading = vertical_presentation(reading, font["path"])
+        layout.rubies.append({"start": start, "length": length, "text": reading,
+                             "bounds": tuple(value - (box[0] if index % 2 == 0 else box[1])
+                                             for index, value in enumerate(bounds))})
     return layout
 
 
