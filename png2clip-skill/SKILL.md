@@ -12,6 +12,8 @@ description: 漫画ページ画像をコマごとに4種類の透過レイヤー
 
 ## 手順
 
+最初に `scripts/png2clip.py check-fonts` を実行し、`fonts.ini` で指定した5書体が利用可能か確認する。不足があれば勝手に代替・ダウンロードせず、ユーザーにインストールを勧めるか、使用したい既存フォントを指定してもらう。`vendor/png2clip/fonts.ini` の該当項目をファイル名または絶対パスに変更して再確認する。Windows ではユーザー別インストール先とシステムのフォントフォルダも検索する。アンチック体は `mincho` として扱う。
+
 1. `scripts/png2clip.py prepare INPUT.png OUTPUT_DIR` でコマの順序、座標、参照画像を作る。自動検出が使えない場合やコマを修正したい場合は `--panels panels.json` を渡す。JSON はページ座標の `[{"x":0,"y":0,"width":100,"height":100,"polygons":[[[0,0],[100,0],[100,100],[0,100]]]}]`。`polygons` は省略できる。
 2. エージェントがページ全体と各 `panel_XX/reference.png` を `view_image` で見て、**コマごとに要素を1個ずつ数える**。`inventory.json` の各コマの `elements` に要素名を列挙し、確認後に `reviewed` を `true` にする。`reference.png` の余白に写った隣のコマの要素は数えない。境界や重なりが曖昧なら元ページとコマ多角形を照合する。推測で全4層を埋めない。
 3. 要素が1個以上あるカテゴリだけ、Codex の組み込み画像編集 `image_gen` を使い、同じ構図・縦横比の透過PNGを **レイヤーごとに1回ずつ** 作る。プロンプトにはその層の列挙した要素と個数を入れ、他のカテゴリの要素を含めない。画像編集結果は `scripts/png2clip.py import-layer OUTPUT_DIR PANEL_NUMBER LAYER_NAME GENERATED.png` で取り込む。寸法が違い、縦横比の差が2%以内なら `--resize` で合わせてから画像を確認する。位置がずれていれば再編集する。

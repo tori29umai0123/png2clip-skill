@@ -586,9 +586,28 @@ def build(args):
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
+def check_fonts():
+    source_modules()
+    from text_recognition import FONT_FILES, resolve_font
+
+    missing = []
+    for category in FONT_FILES:
+        try:
+            font = resolve_font(category)
+        except FileNotFoundError as error:
+            print(f"{category}: 未検出 ({error})")
+            missing.append(category)
+        else:
+            print(f"{category}: {font['name']} ({font['path']})")
+    if missing:
+        print("不足したフォントをインストールするか、vendor/png2clip/fonts.ini の [fonts] に既存フォントのファイル名・絶対パスを指定してください。")
+        raise SystemExit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check-fonts")
     prep = commands.add_parser("prepare")
     prep.add_argument("input", type=Path)
     prep.add_argument("output", type=Path)
@@ -618,6 +637,8 @@ def main():
         if args.margin < 0 or not 0 <= args.sensitivity <= 100:
             parser.error("Margin must be nonnegative and sensitivity must be 0..100")
         prepare(args)
+    elif args.command == "check-fonts":
+        check_fonts()
     elif args.command == "import-layer":
         import_layer(args)
     elif args.command == "extract-speech":
