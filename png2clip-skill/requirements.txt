@@ -1,0 +1,9 @@
+Pillow>=10
+numpy>=1.26
+opencv-python>=4.8
+rfdetr==1.7.0
+safetensors>=0.5
+onnxruntime-gpu>=1.27,<2
+hayai-ocr
+fonttools>=4
+huggingface_hub>=0.30
