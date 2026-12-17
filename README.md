@@ -2,6 +2,29 @@
 
 漫画ページをコマごとに透過レイヤーへ分解し、編集可能な CLIP STUDIO PAINT 形式の `page.clip` を作る、UI 不要の Codex スキルです。`main` はCodexがコマ・文字・書体を判断する版で、ローカル推論モデルは不要です。CLIP書き出しに必要なコードと空の雛形を同梱しているため、別途 `clipparse` を導入する必要はありません。元の `E:\png2clip` も不要です。画像の要素分離と吹き出し内の文字消去には Codex の画像編集機能を使います。CLI だけで画像の意味を自動判定・分離するものではありません。
 
+## 出力例
+
+次の例は、4コマの漫画画像から作った **B5仕上がり・600 dpi** のCLIPです。コマは基本枠内に収め、文字は編集可能なテキストレイヤー、枠線は独立した `FRAME` レイヤーにしています。
+
+![B5原稿の完成プレビュー。4つのコマを基本枠内に配置](docs/images/b5-preview.png)
+
+原稿モードでは、仕上がり線・裁ち落とし線・基本枠・トンボをCLIP STUDIO PAINTの原稿設定に記録します。以下の `guides.png` は位置を確認するための画像で、ガイド線をラスターレイヤーとしてCLIPに焼き込むものではありません。
+
+![B5原稿のガイド確認画像。仕上がり線、裁ち落とし線、基本枠、トンボを表示](docs/images/b5-guides.png)
+
+コマごとに実在する要素だけを分けます。例えば次は、文字を消した吹き出しだけを重ねた透過PNGです。人物・背景・コマ枠線や編集可能な文字は含みません。
+
+![吹き出しレイヤーだけを表示した透過PNG](docs/images/b5-speech.png)
+
+| 要素 | 出力内容 |
+| --- | --- |
+| 吹き出し・文字 | 吹き出しは透過画像、活字は編集可能なCLIPテキスト |
+| 手描き文字・漫符 | 必要なコマだけ、別々の画像レイヤー |
+| 前景・人物・背景 | 各コマで必要な種類だけ透過画像レイヤー |
+| コマ枠・用紙 | 独立した `FRAME` と用紙レイヤー |
+
+同じ種類の要素だけを重ねた確認用PNGも出力します。見本の画像レイヤーは既存のWeb用分離結果を拡大して再利用したため、**600 dpiのキャンバス設定だけで元画像にない細部が増えるわけではありません**。印刷品質を重視する場合は高解像度の元画像から分離し、入稿前に印刷所の仕様を確認してください。
+
 ## スキルとして使う
 
 スキル本体は `png2clip-skill/SKILL.md` にあり、形式検証済みです。ただし、このフォルダのままでは Codex のスキル一覧に自動登録されません。PowerShell で次のようにスキルフォルダ全体をユーザー用のスキル置き場へリンクし、Codex を開き直してください。
@@ -33,6 +56,14 @@ python png2clip-skill/scripts/png2clip.py check-deps
 この公開版はCodex版のみを含み、ローカルモデル版は含めていません。
 
 書体ごとのフォントは `png2clip-skill/vendor/png2clip/fonts.ini` の `[fonts]` にある `mincho`、`gothic`、`rounded`、`pop`、`other` で指定します。アンチック体の判定も `mincho` に統合し、既定では `GenEiAntiqueNv5-M.ttf` を使います。値にはインストール済みフォントのファイル名、`vendor/png2clip/fonts/` 内のファイル名、または絶対パスを使えます。例えば `gothic = GenEiMGothic2-Black.ttf` や `mincho = C:\Windows\Fonts\MyMincho.ttf` と指定できます。既定の名前に対応するフォントを用意するか、INIを手元のフォント名へ変更してください。[源暎フォントの公式配布ページ](https://okoneya.jp/font/download)と[M PLUS Rounded 1c の配布ページ](https://fonts.google.com/specimen/M+PLUS+Rounded+1c)を参照し、各自で入手・導入してください。
+
+| `fonts.ini` の項目 | 既定の書体 | 配布元 |
+| --- | --- | --- |
+| `mincho` | 源暎アンチック | [公式ダウンロード](https://okoneya.jp/font/GenEiAntique_v6.0a.zip) |
+| `gothic` | 源暎エムゴ Black | [公式ダウンロード](https://okoneya.jp/font/GenEiMGothic_v2.0.zip) |
+| `rounded` | M PLUS Rounded 1c Regular | [Google Fonts](https://fonts.google.com/specimen/M+PLUS+Rounded+1c) |
+| `pop` | 源暎ぽっぷる | [公式ダウンロード](https://okoneya.jp/font/GenEiPOPle_v1.0.zip) |
+| `other` | 源暎エムゴ Regular | [公式ダウンロード](https://okoneya.jp/font/GenEiMGothic_v2.0.zip) |
 
 作業前に `python png2clip-skill\scripts\png2clip.py check-fonts` を実行すると、5書体の検出結果と使用するファイルを確認できます。不足があれば終了コード1で停止するため、フォントをインストールするか、ユーザーが選んだ既存フォントを `fonts.ini` に指定して再実行してください。スキルはフォントを自動取得・代替しません。
 
