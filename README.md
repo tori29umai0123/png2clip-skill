@@ -1,6 +1,6 @@
 # PNG2CLIP Codex Skill
 
-漫画ページをコマごとに透過レイヤーへ分解し、編集可能な CLIP STUDIO PAINT 形式の `page.clip` を作る、UI 不要の Codex スキルです。`main` はCodexがコマ・文字・書体を判断する版で、ローカル推論モデルは不要です。`clipparse` は同梱し、元の `E:\png2clip` は不要です。画像の要素分離と吹き出し内の文字消去には Codex の画像編集機能を使います。CLI だけで画像の意味を自動判定・分離するものではありません。
+漫画ページをコマごとに透過レイヤーへ分解し、編集可能な CLIP STUDIO PAINT 形式の `page.clip` を作る、UI 不要の Codex スキルです。`main` はCodexがコマ・文字・書体を判断する版で、ローカル推論モデルは不要です。CLIP書き出しに必要なコードと空の雛形を同梱しているため、別途 `clipparse` を導入する必要はありません。元の `E:\png2clip` も不要です。画像の要素分離と吹き出し内の文字消去には Codex の画像編集機能を使います。CLI だけで画像の意味を自動判定・分離するものではありません。
 
 ## スキルとして使う
 
@@ -22,13 +22,25 @@ Python依存は以下で導入します。推論モデルの重みは不要で�
 python -m pip install -r png2clip-skill/requirements.txt
 ```
 
+CLIP書き出しに必要な実装は同梱済みです。リポジトリのルートから次を実行してファイルを確認してください。
+
+```powershell
+python png2clip-skill/scripts/png2clip.py check-deps
+```
+
+書き出し方式に必要な空のCLIP雛形を `png2clip-skill/assets/emptyimage.clip` に同梱しています。これは[clipparseの配布物](https://github.com/wamsoft/clipparse/blob/master/samples/emptyimage.clip)に由来します。レイヤー書き出しの実装は同プロジェクトの必要な部分を取り込んだものです。出典とMITライセンス表記は `THIRD_PARTY_NOTICES.md` を参照してください。
+
 ローカル推論版は退避ブランチ `fallback/local-model` に保存しています。必要な場合は作業ツリーを整理してから `git switch fallback/local-model` に切り替え、そのブランチの README を参照してください。`main` にはローカルモデル用コード・依存・ダウンローダーを含めません。`git switch main` でCodex版に戻れます。
 
 書体ごとのフォントは `png2clip-skill/vendor/png2clip/fonts.ini` の `[fonts]` にある `mincho`、`gothic`、`rounded`、`pop`、`other` で指定します。アンチック体の判定も `mincho` に統合し、既定では `GenEiAntiqueNv5-M.ttf` を使います。値にはインストール済みフォントのファイル名、`vendor/png2clip/fonts/` 内のファイル名、または絶対パスを使えます。例えば `gothic = GenEiMGothic2-Black.ttf` や `mincho = C:\Windows\Fonts\MyMincho.ttf` と指定できます。既定の名前に対応するフォントを用意するか、INIを手元のフォント名へ変更してください。[源暎フォントの公式配布ページ](https://okoneya.jp/font/download)と[M PLUS Rounded 1c の配布ページ](https://fonts.google.com/specimen/M+PLUS+Rounded+1c)を参照し、各自で入手・導入してください。
 
 作業前に `python png2clip-skill\scripts\png2clip.py check-fonts` を実行すると、5書体の検出結果と使用するファイルを確認できます。不足があれば終了コード1で停止するため、フォントをインストールするか、ユーザーが選んだ既存フォントを `fonts.ini` に指定して再実行してください。スキルはフォントを自動取得・代替しません。
 
-`outputs/` と Python キャッシュもGit管理から除外します。公開前には、同梱コード・CLIPテンプレートなどの再配布条件を確認してください。
+`outputs/` と Python キャッシュもGit管理から除外します。本スキルのコードはルートの `LICENSE` に記載したMITライセンスです。フォント・モデルは配布しません。
+
+## ライセンスと謝辞
+
+本スキルはMITライセンスです。**Special Thanks:** [wamsoft/clipparse](https://github.com/wamsoft/clipparse) — CLIP形式の解析と書き出しの参照実装を公開してくださったことに感謝します。必要な部分を取り込み、単体で動作するようにしました。取り込んだコードと空のCLIP雛形の出典・ライセンス表記は `THIRD_PARTY_NOTICES.md` に記載しています。
 
 ## 原稿サイズ
 
@@ -38,11 +50,27 @@ python -m pip install -r png2clip-skill/requirements.txt
 | --- | --- |
 | `original` | 入力の原寸・350 dpi。既定値。 |
 | `web` | 全コマと指定したはみ出し要素の外接範囲で切り抜き、縮小後に四辺約5 pxだけ残す。最大1080×1920 px、拡大なし、72 dpi。 |
-| `manuscript` | 元画像の余白ではなくコマと指定したはみ出し要素を基準に、仕上がり寸法＋塗り足しの用紙中央へ配置する。 |
+| `manuscript` | 全コマの外接矩形を縦横比を保って基本枠内に収める。仕上がり線・裁ち落とし線・トンボを設けた原稿用紙を使う。 |
 
 印刷用の `--preset` は `A4/A5/A6/B4/B5/B6` の各 `-mono`（600 dpi）・`-color`（350 dpi）、`commercial-3mm` と `commercial-5mm`（仕上がり220×310 mm・600 dpi）から選べます。印刷モードの既定は `B5-mono`、通常の用紙プリセットの塗り足しは各辺5 mmです。原画像の外側に存在しない絵は生成されません。最終的な入稿仕様は印刷所の指定を確認してください。
 
-`web` と `manuscript` の外接範囲は検出・指定した全コマを基準にします。コマからはみ出す絵がある場合は、`prepare` 前に元画像上の見える範囲を確認し、`--content-bounds LEFT TOP RIGHT BOTTOM` を追加してください。この範囲と全コマの和集合を使います。指定しない場合はコマだけが基準になり、範囲外のはみ出し部分は切り落とされます。`--margin` は各コマの編集用参照画像の余白であり、用紙外接範囲は広げません。
+原稿モードの `--preset` は**仕上がり寸法**を表します。用紙・仕上がり・基本枠はプリセットごとに独立して定義しています。既定の `B5-mono` は見本のCLIPに合わせ、A4原稿用紙（210×297 mm）、B5仕上がり（182×257 mm）、基本枠（149×219 mm）、塗り足し5 mm、600 dpiです。
+
+| プリセットのサイズ部分 | 原稿用紙 mm | 仕上がり mm | 基本枠 mm |
+| --- | --- | --- | --- |
+| `A4` | 257×364 | 210×297 | 172×253 |
+| `A5` | 182×257 | 148×210 | 121×179 |
+| `A6` | 128×182 | 105×148 | 86×126 |
+| `B4` | 297×420 | 257×364 | 210×310 |
+| `B5` | 210×297 | 182×257 | 149×219 |
+| `B6` | 148×210 | 128×182 | 105×155 |
+| `commercial` | 257×364 | 220×310 | 180×270 |
+
+用紙は `--paper-size-mm WIDTH HEIGHT`、仕上がりは `--trim-size-mm WIDTH HEIGHT`、基本枠は `--inner-size-mm WIDTH HEIGHT`、塗り足しは `--bleed-mm MM` でそれぞれ独立して変更できます。既定の塗り足しは通常5 mm、`commercial-3mm` は3 mmです。基本枠値はこのスキルの初期値で、印刷所共通の規格とは限りません。全コマはコマ間の比率を保ったまま基本枠内に収まり、コマ枠線は各 `FRAME` レイヤー、コマ間は用紙の余白として残ります。断裁ずれに備える塗り足しは元画像にある描画だけを配置し、足りない絵を自動生成しません。
+
+裁ち落とし線・仕上がり線・基本枠・トンボは `page.clip` の**CLIP STUDIO PAINTの原稿設定**として記録します。ラスターレイヤーではなく、クリスタの `[表示]→[トンボ・基本枠]` で表示を切り替えるタイプです。`guides.png` は配置確認用の別画像で、`preview.png` にはガイドを描きません。元画像から推測した設定ではないため、入稿前には印刷所の指定寸法と照合してください。
+
+`web` は全コマと `--content-bounds` の和集合を切り抜き基準にします。`manuscript` では全コマが基本枠内に入る倍率で配置し、`--content-bounds LEFT TOP RIGHT BOTTOM` はコマ外にはみ出す絵を保持する範囲として使います。いずれも入力画像の座標で指定し、省略時はコマだけが基準です。`--margin` は各コマの編集用参照画像の余白であり、用紙範囲を広げません。
 
 用紙色は既定の `--paper-color auto` で判定します。コマ外が主に透明なら白い用紙とし、それ以外は元コードと同じくコマ外から白・黒・グレースケールのグラデーションを判定します。誤判定した場合は `--paper-color white`、`black`、または `#RRGGBB` で手動指定できます。最下層の「用紙」とプレビューへ反映します。`original` では用紙色を判定しても入力画像の寸法と画素配置は変えません。
 
@@ -50,6 +78,7 @@ python -m pip install -r png2clip-skill/requirements.txt
 python png2clip-skill\scripts\png2clip.py prepare input.png output-original --panels panels.json
 python png2clip-skill\scripts\png2clip.py prepare input.png output-web --panels panels.json --mode web --web-max-width 1080 --web-max-height 1920
 python png2clip-skill\scripts\png2clip.py prepare input.png output-print --panels panels.json --mode manuscript --preset B5-mono
+python png2clip-skill\scripts\png2clip.py prepare input.png output-custom --panels panels.json --mode manuscript --preset B5-mono --paper-size-mm 230 320 --trim-size-mm 190 270 --inner-size-mm 155 230 --bleed-mm 3
 python png2clip-skill\scripts\png2clip.py prepare input.png output-web --panels panels.json --mode web --content-bounds 80 120 1200 1800 --paper-color black
 ```
 
@@ -61,8 +90,8 @@ Codexがコマ座標を記録した `panels.json` を `prepare --panels panels.j
 
 1. Codexが元画像からコマを読み順に記録し、`prepare INPUT OUTPUT_DIR --panels panels.json` で入力画像上のコマ位置を指定します。
 2. Codex がページと各 `panel_XX/reference.png` を確認し、各コマの実在する要素だけを `inventory.json` に記録します。4種類すべてを機械的に作りません。
-3. Codex の画像編集で必要な透過 PNG を生成します。`1_SPEECH_BALLOONS` は吹き出し・漫符、`2_FOREGROUND` は独立した前景、`3_CHARACTERS` は主体人物と所持品・乗り物、`4_BACKGROUND` は背景・モブ・効果線です。生成した PNG は `import-layer` で取り込みます。吹き出しは輪郭に沿って周囲を透過し、人物・前景などは薄い半透明の縁を除去します。背景ベース層はコマを覆うため、この処理の対象外です。
+3. Codex の画像編集で必要な透過 PNG を生成します。`1_SPEECH_BALLOONS` は吹き出し・漫符、`2_FOREGROUND` は独立した前景、`3_CHARACTERS` は主体人物と所持品・乗り物、`4_BACKGROUND` は背景・モブ・効果線です。生成した PNG は `import-layer` で取り込みます。吹き出しは輪郭に沿って周囲を透過し、人物・前景などは薄い半透明の縁を除去します。背景ベース層はコマ枠線を含めず、コマの外側へ少しアウトペイントしてから配置します。はみ出した背景は `PANEL_MASK` で隠し、枠線は独立した `FRAME` で描きます。背景ベースはコマを覆うため、透過層の縁取り処理の対象外です。
 4. Codexが文字と書体を判定し、`codex_text.json` からCLIPの編集可能なテキストレイヤーにします。吹き出し画像では文字を内側の色で消し、別の下地レイヤーは作りません。必要な `speech_shapes.json` や補正方法は `png2clip-skill/SKILL.md` を参照してください。
-5. `python png2clip-skill\scripts\png2clip.py build OUTPUT_DIR` で `page.clip`、`preview.png`、`build.json` を出力します。各コマには `PANEL_MASK` を置き、内容を下レイヤーでクリッピングします。枠線は元画像の画素をコピーせず、ページ内で同じ太さの黒線として描き直した独立の `FRAME` レイヤーです。フォルダ外に置き、クリッピングしません。
+5. `python png2clip-skill\scripts\png2clip.py build OUTPUT_DIR` で `page.clip`、`preview.png`、`build.json` に加え、ページ全体の吹き出しだけを重ねた `speech_page.png`、人物だけの `characters_page.png`、背景だけの `background_page.png` を出力します。３枚は透過PNGで、コマのマスクを反映し、独立したコマ枠線 `FRAME` や用紙は含みません。`speech_page.png` には編集可能なテキストのプレビューも含めません。要素がない場合は透明な画像になります。各コマには `PANEL_MASK` を置き、内容を下レイヤーでクリッピングします。枠線は元画像の画素をコピーせず、ページ内で同じ太さの黒線として描き直した独立の `FRAME` レイヤーです。フォルダ外に置き、クリッピングしません。
 
 レイヤーと OCR の詳細手順は `png2clip-skill/SKILL.md` にあります。画像編集による原画像との完全な画素一致は保証されないため、完成後に `preview.png` と元画像を照合してください。

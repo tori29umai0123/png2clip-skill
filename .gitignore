@@ -1,6 +1,7 @@
 outputs/
 png2clip-skill/vendor/png2clip/models/
 png2clip-skill/vendor/png2clip/fonts/
+png2clip-skill/vendor/png2clip/clipparse/
 .venv/
 venv/
 __pycache__/

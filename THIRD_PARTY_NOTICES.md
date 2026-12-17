@@ -1,3 +1,19 @@
+# Third-party notices
+
+## Special Thanks
+
+Thanks to [wamsoft/clipparse](https://github.com/wamsoft/clipparse) for the
+CLIP format research and reference writer that informed this project.
+
+## Bundled CLIP writer and template
+
+The CLIP writer modules `clip_build.py`, `clip_encode.py`, `clip_validate.py`,
+and `clip_write.py` in `png2clip-skill/vendor/png2clip/` are adapted from the
+corresponding Python tools in [wamsoft/clipparse](https://github.com/wamsoft/clipparse).
+`png2clip-skill/assets/emptyimage.clip` is an empty CLIP STUDIO PAINT document
+from [the same project](https://github.com/wamsoft/clipparse/blob/master/samples/emptyimage.clip).
+The upstream MIT license and copyright notice are reproduced below.
+
 MIT License
 
 Copyright (c) 2026 wamsoft

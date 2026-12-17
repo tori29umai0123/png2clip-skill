@@ -2,8 +2,8 @@
 
 Codexが画像を見てコマ・文字・書体を判断する。推論モデルの重みは不要だが、CLIP出力用のPython依存とテンプレート、指定フォントは必要。画像編集で文字消去・レイヤー分離を行う。
 
-1. 元画像を見て各コマの外枠をピクセル座標で測り、読順に `panels.json` へ記録する。矩形だけで表せない場合は `polygons` を追加する。ページ外・コマの重複・抜けを確認する。`web` / `manuscript` ではコマからはみ出す要素の外接範囲も確認し、必要なら `--content-bounds LEFT TOP RIGHT BOTTOM` で指定する。`scripts/png2clip.py prepare INPUT.png OUTPUT_DIR --panels panels.json` を実行する。`panels.json` と `--content-bounds` は入力画像の座標で、`manifest.json` は変換後の出力座標になる。
-2. 各 `panel_XX/reference.png` と元画像を見て、通常手順に従って `inventory.json` と透過PNGを作る。吹き出しの `speech_shapes.json`、文字消去後の `speech_clean_page.png`、`extract-speech` も通常どおり必要。
+1. 元画像を見て各コマの外枠をピクセル座標で測り、読順に `panels.json` へ記録する。矩形だけで表せない場合は `polygons` を追加する。ページ外・コマの重複・抜けを確認する。`web` / `manuscript` ではコマからはみ出す要素の外接範囲も確認し、必要なら `--content-bounds LEFT TOP RIGHT BOTTOM` で指定する。`manuscript` はコマの外接矩形を基本枠に収めるので、コマ外の要素を倍率決定に混ぜない。`scripts/png2clip.py prepare INPUT.png OUTPUT_DIR --panels panels.json` を実行する。`panels.json` と `--content-bounds` は入力画像の座標で、`manifest.json` は変換後の出力座標になる。
+2. 各 `panel_XX/reference.png` と元画像を見て、通常手順に従って `inventory.json` と透過PNGを作る。背景ベースの画像編集ではコマ枠線を消し、隠れた背景とコマ外のわずかな領域を連続して描き足す。枠外部分は最終的に `PANEL_MASK` で隠すため、枠線に沿って背景を切り詰めない。隣接コマの内容は生成に含めない。吹き出しの `speech_shapes.json`、文字消去後の `speech_clean_page.png`、`extract-speech` も通常どおり必要。
 3. 元画像を拡大して、各 `speech_shapes.json` の `ocr: false` ではない領域の文字を読んで `codex_text.json` に記録する。キーは `panel_01_01` のようなコマ名＋吹き出しの1始まりの順番。各領域に `direction`（`vertical`/`horizontal`）、`font_category`（`mincho`/`gothic`/`rounded`/`pop`/`other`）、文字列と各行・各縦組み列のページ座標 `bounds: [left,top,right,bottom]` を指定する。縦組みは右列から左列の順に並べる。`bounds` は対応する `text_box` 内に収める。アンチック体は `mincho`。`font_size_px` で出力画素サイズを明示できる。長い台詞は1列の字数×サイズが吹き出しの高さを超えないように調整する。文字色 `colour` と吹き出し内側の色 `background` はRGB配列で指定でき、省略時は黒と白。見えない文字や不確かな字形は創作せず確認する。
 4. `scripts/png2clip.py check-fonts` でフォントを確認し、`scripts/png2clip.py build OUTPUT_DIR` を実行する。すべての文字領域が `codex_text.json` にあり、余計なキーがないことを検査する。`ocr.json` は出力される編集可能な文字レイヤーの記録。元画像と `preview.png` を比較して位置・文字・書体・吹き出しの消字を修正し、再ビルドする。
 

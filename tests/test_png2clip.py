@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,6 +25,13 @@ def write_inventory(destination, records, present_layers):
 
 
 class LayerAssemblyTests(unittest.TestCase):
+    def test_writer_modules_and_template_are_bundled(self):
+        MODULE.source_modules()
+        for module_name in ("clip_build", "clip_encode", "clip_validate", "clip_write", "clip_text"):
+            self.assertEqual(Path(importlib.util.find_spec(module_name).origin).resolve().parent,
+                             MODULE.BUNDLED_ROOT)
+        self.assertTrue(MODULE.CLIP_TEMPLATE.is_file())
+
     def test_prepare_requires_codex_panel_coordinates(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.png"
@@ -104,6 +112,36 @@ class LayerAssemblyTests(unittest.TestCase):
             character_layer = dict(groups[0][2])["3_CHARACTERS"]
             self.assertEqual(character_layer.getpixel((7, 4))[3], 0)
 
+    def test_layer_page_previews_include_only_masked_layers_and_approved_overflow(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary)
+            size = (6, 4)
+            background = Image.new("RGBA", size)
+            background.putpixel((0, 0), (20, 30, 40, 255))
+            character = Image.new("RGBA", size)
+            character.putpixel((1, 1), (100, 110, 120, 255))
+            speech = Image.new("RGBA", size)
+            speech.putpixel((2, 2), (240, 240, 240, 255))
+            overflow_character = Image.new("RGBA", size)
+            overflow_character.putpixel((5, 1), (130, 140, 150, 255))
+            groups = [("panel_01", Image.new("L", size),
+                       [("4_BACKGROUND", background), ("3_CHARACTERS", character),
+                        ("1_SPEECH_BALLOONS", speech)], Image.new("RGBA", size, "black"))]
+            MODULE.save_layer_pages(destination, size, groups,
+                                    [("panel_01 3_CHARACTERS", overflow_character)])
+            with Image.open(destination / "speech_page.png") as page:
+                self.assertEqual(page.getpixel((2, 2)), (240, 240, 240, 255))
+                self.assertEqual(page.getpixel((0, 0))[3], 0)
+                self.assertEqual(page.getpixel((5, 1))[3], 0)
+            with Image.open(destination / "characters_page.png") as page:
+                self.assertEqual(page.size, size)
+                self.assertEqual(page.getpixel((1, 1)), (100, 110, 120, 255))
+                self.assertEqual(page.getpixel((5, 1)), (130, 140, 150, 255))
+                self.assertEqual(page.getpixel((0, 0))[3], 0)
+            with Image.open(destination / "background_page.png") as page:
+                self.assertEqual(page.getpixel((0, 0)), (20, 30, 40, 255))
+                self.assertEqual(page.getpixel((1, 1))[3], 0)
+
     def test_build_omits_layers_that_do_not_exist(self):
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary)
@@ -121,6 +159,14 @@ class LayerAssemblyTests(unittest.TestCase):
             report = json.loads((destination / "build.json").read_text(encoding="utf-8"))
             self.assertEqual(report["omitted_layers"], [f"panel_01 {name}" for name in MODULE.LAYERS[:3][::-1]])
             self.assertEqual(report["element_counts"]["panel_01"]["4_BACKGROUND"], 1)
+            self.assertEqual(report["layer_previews"],
+                             ["speech_page.png", "characters_page.png", "background_page.png"])
+            with Image.open(destination / "speech_page.png") as page:
+                self.assertIsNone(page.getchannel("A").getbbox())
+            with Image.open(destination / "characters_page.png") as page:
+                self.assertIsNone(page.getchannel("A").getbbox())
+            with Image.open(destination / "background_page.png") as page:
+                self.assertEqual(page.getpixel((4, 4)), (255, 255, 255, 255))
             from clip_write import ClipFile
 
             clip = ClipFile(destination / "page.clip")
@@ -379,10 +425,11 @@ class LayerAssemblyTests(unittest.TestCase):
         ImageDraw.Draw(image).rectangle((0, 0, 4, 99), fill=(0, 0, 0, 0))
         self.assertEqual(analyze(image, [panel]), {"kind": "black"})
 
-    def test_manuscript_layout_uses_trim_area_and_bleed(self):
+    def test_manuscript_layout_uses_paper_and_inner_border(self):
         page, scale, offset_x, offset_y, dpi = MODULE.page_layout(
             Image.new("RGBA", (20, 40), "black"), "manuscript", "A6-color", 1080, 1920)
-        self.assertEqual(page.size, (round(115 * 350 / 25.4), round(158 * 350 / 25.4)))
+        geometry = MODULE.manuscript_geometry("A6-color")
+        self.assertEqual(page.size, (round(128 * 350 / 25.4), round(182 * 350 / 25.4)))
         self.assertEqual(dpi, 350)
         self.assertGreater(offset_x, 0)
         self.assertGreater(offset_y, 0)
@@ -392,7 +439,89 @@ class LayerAssemblyTests(unittest.TestCase):
                                         "polygons": [[[0, 0], [20, 0], [20, 40], [0, 40]]]},
                                        scale, offset_x, offset_y, page.size)
         self.assertEqual((panel["x"], panel["y"]), (offset_x, offset_y))
+        self.assertGreaterEqual(panel["x"], geometry["inner"][0] - 1)
+        self.assertGreaterEqual(panel["y"], geometry["inner"][1] - 1)
+        self.assertLessEqual(panel["x"] + panel["width"], geometry["inner"][2] + 1)
+        self.assertLessEqual(panel["y"] + panel["height"], geometry["inner"][3] + 1)
         self.assertEqual(MODULE.PRINT_PRESETS["B5-mono"][3], 600)
+
+    def test_b5_manuscript_geometry_and_marks(self):
+        geometry = MODULE.manuscript_geometry("B5-mono")
+        self.assertEqual(geometry["paper_mm"], [210, 297])
+        self.assertEqual(geometry["trim_mm"], [182, 257])
+        self.assertEqual(geometry["bleed_mm"], 5)
+        self.assertEqual(geometry["inner_mm"], [149, 219])
+        self.assertEqual(geometry["canvas"], [round(210 * 600 / 25.4), round(297 * 600 / 25.4)])
+        self.assertTrue(all(geometry["bleed"][index] < geometry["trim"][index] < geometry["inner"][index]
+                            for index in (0, 1)))
+        self.assertTrue(all(geometry["inner"][index] < geometry["trim"][index] < geometry["bleed"][index]
+                            for index in (2, 3)))
+        guides = dict(MODULE.manuscript_guide_layers(geometry))
+        self.assertEqual(len(guides), 4)
+        marks = guides["トンボ / Crop Marks"]
+        self.assertGreater(marks.getchannel("A").getbbox()[2], geometry["bleed"][2])
+
+    def test_native_manuscript_guides_match_reference_clip(self):
+        geometry = MODULE.manuscript_geometry("B5-mono")
+        with sqlite3.connect(":memory:") as database:
+            database.execute("CREATE TABLE Canvas (CanvasUnit INTEGER, CanvasWidth REAL, "
+                             "CanvasHeight REAL)")
+            database.execute("INSERT INTO Canvas VALUES (0, 4961, 7016)")
+            MODULE.set_native_manuscript_guides(database, geometry)
+            self.assertEqual(database.execute(
+                "SELECT CanvasUnit, CanvasWidth, CanvasHeight, CropFrameUnitKind, "
+                "CropFrameWidth, CropFrameHeight, CropFrameDitch, "
+                "CropFrameInnerWidth, CropFrameInnerHeight, CropFrameDesignationType, "
+                "CropFrameShow FROM Canvas").fetchone(),
+                (2, 210, 297, 2, 182, 257, 5, 149, 219, 1, 1))
+
+    def test_manuscript_presets_keep_paper_trim_and_inner_independent(self):
+        expected = {
+            "A5-mono": ([182, 257], [148, 210], [121, 179]),
+            "B5-mono": ([210, 297], [182, 257], [149, 219]),
+            "commercial-3mm": ([257, 364], [220, 310], [180, 270]),
+        }
+        for preset, (paper, trim, inner) in expected.items():
+            with self.subTest(preset=preset):
+                geometry = MODULE.manuscript_geometry(preset)
+                self.assertEqual(geometry["paper_mm"], paper)
+                self.assertEqual(geometry["trim_mm"], trim)
+                self.assertEqual(geometry["inner_mm"], inner)
+        customized = MODULE.manuscript_geometry(
+            "B5-mono", paper_size_mm=[230, 320], trim_size_mm=[190, 270],
+            inner_size_mm=[155, 230], bleed_mm=3)
+        self.assertEqual(customized["paper_mm"], [230, 320])
+        self.assertEqual(customized["trim_mm"], [190, 270])
+        self.assertEqual(customized["inner_mm"], [155, 230])
+        self.assertEqual(customized["bleed_mm"], 3)
+
+    def test_manuscript_panel_union_fits_inner_even_with_overflow(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / "source.png"
+            Image.new("RGBA", (400, 800), "white").save(source)
+            panels = base / "panels.json"
+            panels.write_text(json.dumps([
+                {"x": 80, "y": 80, "width": 240, "height": 250},
+                {"x": 80, "y": 380, "width": 240, "height": 250},
+            ]), encoding="utf-8")
+            destination = base / "output"
+            args = type("Args", (), {"input": source, "output": destination,
+                                     "panels": panels, "margin": 0, "mode": "manuscript",
+                                     "preset": "B5-mono", "content_bounds": [70, 40, 330, 670]})()
+            MODULE.prepare(args)
+            manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+            inner = manifest["manuscript"]["inner"]
+            for record in manifest["panels"]:
+                panel = record["panel"]
+                self.assertGreaterEqual(panel["x"], inner[0] - 1)
+                self.assertGreaterEqual(panel["y"], inner[1] - 1)
+                self.assertLessEqual(panel["x"] + panel["width"], inner[2] + 1)
+                self.assertLessEqual(panel["y"] + panel["height"], inner[3] + 1)
+
+    def test_manuscript_rejects_paper_without_bleed_and_marks(self):
+        with self.assertRaisesRegex(ValueError, "Paper must leave room"):
+            MODULE.manuscript_geometry("B5-mono", paper_size_mm=[190, 265])
 
     def test_overflow_is_above_panel_folders_and_clip_is_valid(self):
         with tempfile.TemporaryDirectory() as temporary:

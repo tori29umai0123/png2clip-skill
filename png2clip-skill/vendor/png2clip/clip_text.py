@@ -8,7 +8,7 @@ from pathlib import Path
 from clip_write import add_layer, as_str
 
 
-SEED = Path(__file__).resolve().parents[1] / "templates/text_attributes_v1.json"
+SEED = Path(__file__).resolve().parent / "text_attributes_v1.json"
 
 
 def utf16_length(text):

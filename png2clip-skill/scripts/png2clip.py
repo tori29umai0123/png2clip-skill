@@ -12,20 +12,69 @@ from PIL import Image, ImageChops, ImageDraw, ImageStat
 LAYERS = ("1_SPEECH_BALLOONS", "2_FOREGROUND", "3_CHARACTERS", "4_BACKGROUND")
 SUFFIXES = {".png", ".webp", ".jpg", ".jpeg"}
 BUNDLED_ROOT = Path(__file__).resolve().parents[1] / "vendor" / "png2clip"
+CLIP_TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "emptyimage.clip"
 PAPER_SIZES = {"A4": (210, 297), "A5": (148, 210), "A6": (105, 148),
                "B4": (257, 364), "B5": (182, 257), "B6": (128, 182)}
 PRINT_PRESETS = {f"{size}-{colour}": (*dimensions, 5, 350 if colour == "color" else 600)
                  for size, dimensions in PAPER_SIZES.items() for colour in ("color", "mono")}
 PRINT_PRESETS.update({"commercial-5mm": (220, 310, 5, 600),
                       "commercial-3mm": (220, 310, 3, 600)})
+MANUSCRIPT_PAPER = {"A4": (257, 364), "A5": (182, 257), "A6": (128, 182),
+                    "B4": (297, 420), "B5": (210, 297), "B6": (148, 210),
+                    "commercial": (257, 364)}
+MANUSCRIPT_INNER = {"A4": (172, 253), "A5": (121, 179), "A6": (86, 126),
+                    "B4": (210, 310), "B5": (149, 219), "B6": (105, 155),
+                    "commercial": (180, 270)}
+
+
+def manuscript_geometry(preset, inner_size_mm=None, paper_size_mm=None,
+                        trim_size_mm=None, bleed_mm=None):
+    default_trim_width, default_trim_height, default_bleed, dpi = PRINT_PRESETS[preset]
+    paper_key = preset.split("-")[0]
+    paper_width, paper_height = paper_size_mm or MANUSCRIPT_PAPER[paper_key]
+    trim_width, trim_height = trim_size_mm or (default_trim_width, default_trim_height)
+    inner_width, inner_height = inner_size_mm or MANUSCRIPT_INNER[paper_key]
+    bleed = default_bleed if bleed_mm is None else bleed_mm
+    if (not all(math.isfinite(value) for value in (paper_width, paper_height,
+                                                  trim_width, trim_height,
+                                                  inner_width, inner_height, bleed))
+            or bleed <= 0
+            or not 0 < inner_width <= trim_width or not 0 < inner_height <= trim_height
+            or paper_width < trim_width + 2 * (bleed + 3)
+            or paper_height < trim_height + 2 * (bleed + 3)):
+        raise ValueError("Paper must leave room for bleed and crop marks; inner frame must fit inside trim")
+    canvas = (round(paper_width * dpi / 25.4), round(paper_height * dpi / 25.4))
+
+    def centered_rect(width, height):
+        pixel_width = round(width * dpi / 25.4)
+        pixel_height = round(height * dpi / 25.4)
+        left = (canvas[0] - pixel_width) // 2
+        top = (canvas[1] - pixel_height) // 2
+        return [left, top, left + pixel_width, top + pixel_height]
+
+    return {"dpi": dpi, "canvas": list(canvas),
+            "paper_mm": [paper_width, paper_height],
+            "trim_mm": [trim_width, trim_height], "bleed_mm": bleed,
+            "inner_mm": [inner_width, inner_height],
+            "trim": centered_rect(trim_width, trim_height),
+            "bleed": centered_rect(trim_width + 2 * bleed, trim_height + 2 * bleed),
+            "inner": centered_rect(inner_width, inner_height)}
 
 
 def source_modules():
-    if not (BUNDLED_ROOT / "clipparse" / "samples" / "emptyimage.clip").is_file():
-        raise FileNotFoundError(f"Bundled PNG2CLIP/clipparse not found: {BUNDLED_ROOT}")
-    for path in (BUNDLED_ROOT, BUNDLED_ROOT / "clipparse" / "tools"):
-        if str(path) not in sys.path:
-            sys.path.insert(0, str(path))
+    if not CLIP_TEMPLATE.is_file():
+        raise FileNotFoundError(f"CLIP template not found: {CLIP_TEMPLATE}")
+    required = tuple(BUNDLED_ROOT / name for name in
+                     ("clip_build.py", "clip_encode.py", "clip_validate.py", "clip_write.py",
+                      "clip_text.py", "text_attributes_v1.json"))
+    missing = [path for path in required if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(
+            "CLIP writer files are missing: " +
+            ", ".join(str(path.relative_to(BUNDLED_ROOT)) for path in missing)
+        )
+    if str(BUNDLED_ROOT) not in sys.path:
+        sys.path.insert(0, str(BUNDLED_ROOT))
 
 
 def normalize_panel(panel, size):
@@ -61,7 +110,8 @@ def transform_paper_style(style, input_size, output_size, scale, offset_x, offse
     return transformed
 
 
-def page_layout(image, mode, preset, web_max_width, web_max_height, content_bounds=None, paper_style=None):
+def page_layout(image, mode, preset, web_max_width, web_max_height, content_bounds=None,
+                paper_style=None, panel_bounds=None, manuscript=None):
     if mode == "original":
         return image, 1.0, 0, 0, 350
     source_modules()
@@ -83,23 +133,27 @@ def page_layout(image, mode, preset, web_max_width, web_max_height, content_boun
         page = make_paper(size, style)
         page.alpha_composite(resized, (padding, padding))
         return page, scale, offset_x, offset_y, 72
-    millimetre_width, millimetre_height, bleed, dpi = PRINT_PRESETS[preset]
-    size = (round((millimetre_width + 2 * bleed) * dpi / 25.4),
-            round((millimetre_height + 2 * bleed) * dpi / 25.4))
-    safe_size = (round(millimetre_width * dpi / 25.4),
-                 round(millimetre_height * dpi / 25.4))
-    scale = min(safe_size[0] / content.width, safe_size[1] / content.height)
+    geometry = manuscript or manuscript_geometry(preset)
+    size = tuple(geometry["canvas"])
+    inner_left, inner_top, inner_right, inner_bottom = geometry["inner"]
+    panel_left, panel_top, panel_right, panel_bottom = panel_bounds or (left, top, right, bottom)
+    scale = min((inner_right - inner_left) / (panel_right - panel_left),
+                (inner_bottom - inner_top) / (panel_bottom - panel_top))
     resized = content.resize((max(1, round(content.width * scale)),
                               max(1, round(content.height * scale))), Image.Resampling.LANCZOS)
-    placement_x = (size[0] - resized.width) // 2
-    placement_y = (size[1] - resized.height) // 2
+    placement_x = inner_left + ((inner_right - inner_left) - round((panel_right - panel_left) * scale)) // 2
+    placement_y = inner_top + ((inner_bottom - inner_top) - round((panel_bottom - panel_top) * scale)) // 2
+    placement_x -= round((panel_left - left) * scale)
+    placement_y -= round((panel_top - top) * scale)
+    if placement_x < 0 or placement_y < 0 or placement_x + resized.width > size[0] or placement_y + resized.height > size[1]:
+        raise ValueError("Content extends beyond manuscript paper; adjust --content-bounds or paper size")
     offset_x = placement_x - round(left * scale)
     offset_y = placement_y - round(top * scale)
     style = transform_paper_style(paper_style or {"kind": "white"}, image.size, size,
                                   scale, offset_x, offset_y)
     page = make_paper(size, style)
     page.alpha_composite(resized, (placement_x, placement_y))
-    return page, scale, offset_x, offset_y, dpi
+    return page, scale, offset_x, offset_y, geometry["dpi"]
 
 
 def transform_panel(panel, scale, offset_x, offset_y, size):
@@ -151,10 +205,11 @@ def prepare(args):
         paper_style = {"kind": "manual", "color": paper_color}
     else:
         raise ValueError(f"Invalid paper color: {paper_color}")
-    content_bounds = (min(panel["x"] for panel in source_panels),
-                      min(panel["y"] for panel in source_panels),
-                      max(panel["x"] + panel["width"] for panel in source_panels),
-                      max(panel["y"] + panel["height"] for panel in source_panels))
+    panel_bounds = (min(panel["x"] for panel in source_panels),
+                    min(panel["y"] for panel in source_panels),
+                    max(panel["x"] + panel["width"] for panel in source_panels),
+                    max(panel["y"] + panel["height"] for panel in source_panels))
+    content_bounds = panel_bounds
     extra_bounds = getattr(args, "content_bounds", None)
     if extra_bounds is not None:
         left, top, right, bottom = extra_bounds
@@ -162,8 +217,14 @@ def prepare(args):
             raise ValueError(f"Invalid content bounds: {extra_bounds}")
         content_bounds = (min(content_bounds[0], left), min(content_bounds[1], top),
                           max(content_bounds[2], right), max(content_bounds[3], bottom))
+    manuscript = (manuscript_geometry(preset, getattr(args, "inner_size_mm", None),
+                                      getattr(args, "paper_size_mm", None),
+                                      getattr(args, "trim_size_mm", None),
+                                      getattr(args, "bleed_mm", None))
+                  if mode == "manuscript" else None)
     image, scale, offset_x, offset_y, dpi = page_layout(
-        original, mode, preset, web_max_width, web_max_height, content_bounds, paper_style)
+        original, mode, preset, web_max_width, web_max_height, content_bounds, paper_style,
+        panel_bounds, manuscript)
     if mode != "original":
         paper_style = transform_paper_style(paper_style, original.size, image.size,
                                             scale, offset_x, offset_y)
@@ -192,6 +253,8 @@ def prepare(args):
                 "scale": scale, "offset": [offset_x, offset_y],
                 "margin": margin, "panels": records,
                 "detection_warnings": []}
+    if manuscript:
+        manifest["manuscript"] = manuscript
     (destination / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     inventory = {"panels": {record["folder"]: {"reviewed": False,
                                                "elements": {layer: [] for layer in LAYERS}}
@@ -207,6 +270,68 @@ def panel_mask(size, polygons):
     for polygon in polygons:
         drawer.polygon([tuple(point) for point in polygon], fill=255)
     return mask
+
+
+def manuscript_guide_layers(geometry):
+    size = tuple(geometry["canvas"])
+    width = max(1, round(geometry["dpi"] / 300))
+    for name, key, colour in (("裁ち落とし線 / Bleed Line", "bleed", (0, 170, 200, 255)),
+                              ("仕上がり線 / Trim Line", "trim", (220, 60, 120, 255)),
+                              ("基本枠 / Inner Border", "inner", (40, 120, 225, 255))):
+        layer = Image.new("RGBA", size)
+        left, top, right, bottom = geometry[key]
+        ImageDraw.Draw(layer).rectangle((left, top, right - 1, bottom - 1),
+                                        outline=colour, width=width)
+        yield name, layer
+    layer = Image.new("RGBA", size)
+    draw = ImageDraw.Draw(layer)
+    trim = geometry["trim"]
+    bleed = geometry["bleed"]
+    margin = max(1, round(2 * geometry["dpi"] / 25.4))
+    gap = max(1, round(geometry["dpi"] / 25.4))
+    for position in (trim[1], bleed[1], trim[3] - 1, bleed[3] - 1):
+        draw.line((margin, position, bleed[0] - gap, position), fill="black", width=width)
+        draw.line((bleed[2] + gap, position, size[0] - margin, position),
+                  fill="black", width=width)
+    for position in (trim[0], bleed[0], trim[2] - 1, bleed[2] - 1):
+        draw.line((position, margin, position, bleed[1] - gap), fill="black", width=width)
+        draw.line((position, bleed[3] + gap, position, size[1] - margin),
+                  fill="black", width=width)
+    yield "トンボ / Crop Marks", layer
+
+
+def set_native_manuscript_guides(db, geometry):
+    crop_fields = {
+        "CropFrameOptionFlag": ("INTEGER", 0),
+        "CropFrameUnitKind": ("INTEGER", 2),
+        "CropFrameWidth": ("REAL", geometry["trim_mm"][0]),
+        "CropFrameHeight": ("REAL", geometry["trim_mm"][1]),
+        "CropFrameDitch": ("REAL", geometry["bleed_mm"]),
+        "CropFrameInnerWidth": ("REAL", geometry["inner_mm"][0]),
+        "CropFrameInnerHeight": ("REAL", geometry["inner_mm"][1]),
+        "CropFrameInnerOffsetX": ("REAL", 0),
+        "CropFrameInnerOffsetY": ("REAL", 0),
+        "CropFrameMergeDitch": ("REAL", 0),
+        "CropFrameCropOffsetX": ("REAL", 0),
+        "CropFrameCropOffsetY": ("REAL", 0),
+        "CropFrameSafeMarginLeft": ("REAL", 0),
+        "CropFrameSafeMarginTop": ("REAL", 0),
+        "CropFrameSafeMarginRight": ("REAL", 0),
+        "CropFrameSafeMarginBottom": ("REAL", 0),
+        "CropFrameInnerOffsetBasePosition": ("INTEGER", 32759),
+        "CropFrameDesignationType": ("INTEGER", 1),
+        "CropFrameShow": ("INTEGER", 1),
+        "SafeFrameShow": ("INTEGER", 0),
+    }
+    columns = {row[1] for row in db.execute("PRAGMA table_info(Canvas)")}
+    for name, (kind, _) in crop_fields.items():
+        if name not in columns:
+            db.execute(f"ALTER TABLE Canvas ADD COLUMN {name} {kind} DEFAULT NULL")
+    values = {name: value for name, (_, value) in crop_fields.items()}
+    values.update(CanvasUnit=2, CanvasWidth=geometry["paper_mm"][0],
+                  CanvasHeight=geometry["paper_mm"][1])
+    db.execute("UPDATE Canvas SET " + ", ".join(f"{name}=?" for name in values),
+               tuple(values.values()))
 
 
 def shape_mask(size, regions):
@@ -564,8 +689,7 @@ def export_clip(destination, manifest, panel_groups, overflow, composite, text_l
         from clip_text import add_text_layer
         from text_layout import render_layout
 
-    template = BUNDLED_ROOT / "clipparse" / "samples" / "emptyimage.clip"
-    clip = ClipFile(template)
+    clip = ClipFile(CLIP_TEMPLATE)
     target = destination / "page.clip"
     try:
         root = clip.db.execute("SELECT CanvasRootFolder FROM Canvas").fetchone()[0]
@@ -621,9 +745,16 @@ def export_clip(destination, manifest, panel_groups, overflow, composite, text_l
                 add_layer(clip, 3, f"{folder_name} FRAME", np.asarray(frame).copy(), parent=root,
                           overrides={"LayerClip": 0})
                 composite.alpha_composite(frame)
+        if manifest.get("manuscript"):
+            guide_preview = composite.copy()
+            for name, guide in manuscript_guide_layers(manifest["manuscript"]):
+                guide_preview.alpha_composite(guide)
+            guide_preview.save(destination / "guides.png")
         delete_layer(clip, 4)
         delete_layer(clip, 3)
         set_canvas_preview(clip.db, np.asarray(composite).copy())
+        if manifest.get("manuscript"):
+            set_native_manuscript_guides(clip.db, manifest["manuscript"])
         clip.save(target)
     finally:
         clip.close()
@@ -631,6 +762,21 @@ def export_clip(destination, manifest, panel_groups, overflow, composite, text_l
     if problems:
         target.unlink(missing_ok=True)
         raise RuntimeError("Invalid CLIP: " + "; ".join(problems))
+
+
+def save_layer_pages(destination, size, panel_groups, overflow):
+    for layer_name, filename in (("1_SPEECH_BALLOONS", "speech_page.png"),
+                                 ("3_CHARACTERS", "characters_page.png"),
+                                 ("4_BACKGROUND", "background_page.png")):
+        page = Image.new("RGBA", size)
+        for _, _, members, _ in reversed(panel_groups):
+            for member_name, layer in members:
+                if member_name == layer_name:
+                    page.alpha_composite(layer)
+        for name, layer in overflow:
+            if name.endswith(f" {layer_name}"):
+                page.alpha_composite(layer)
+        page.save(destination / filename)
 
 
 def build(args):
@@ -648,6 +794,7 @@ def build(args):
     text_layouts, ocr_reports = recognize_text(destination, manifest)
     groups, overflow, composite, _, omitted_layers = assemble(destination, manifest)
     export_clip(destination, manifest, groups, overflow, composite, text_layouts)
+    save_layer_pages(destination, tuple(manifest["size"]), groups, overflow)
     composite.save(destination / "preview.png")
     with Image.open(manifest["source"]) as opened:
         difference = ImageChops.difference(composite.convert("RGB"), opened.convert("RGB"))
@@ -655,14 +802,18 @@ def build(args):
     report = {"panel_count": len(groups), "text_source": "codex", "element_counts": counts,
               "overflow_layers": [name for name, _ in overflow],
               "omitted_layers": omitted_layers,
-              "mean_rgb_error": round(error, 3), "clip": "page.clip", "preview": "preview.png"}
+              "mean_rgb_error": round(error, 3), "clip": "page.clip", "preview": "preview.png",
+              "layer_previews": ["speech_page.png", "characters_page.png", "background_page.png"]}
     report["editable_text_layers"] = len(ocr_reports)
+    if manifest.get("manuscript"):
+        report["manuscript"] = manifest["manuscript"]
     (destination / "build.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
 def check_fonts():
-    source_modules()
+    if str(BUNDLED_ROOT) not in sys.path:
+        sys.path.insert(0, str(BUNDLED_ROOT))
     from fonts import FONT_FILES, resolve_font
 
     missing = []
@@ -679,10 +830,17 @@ def check_fonts():
         raise SystemExit(1)
 
 
+def check_deps():
+    source_modules()
+    print(f"CLIP writer: {BUNDLED_ROOT}")
+    print(f"CLIP template: {CLIP_TEMPLATE}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check-fonts")
+    commands.add_parser("check-deps")
     prep = commands.add_parser("prepare")
     prep.add_argument("input", type=Path)
     prep.add_argument("output", type=Path)
@@ -690,6 +848,10 @@ def main():
     prep.add_argument("--margin", type=int, default=48)
     prep.add_argument("--mode", choices=("original", "web", "manuscript"), default="original")
     prep.add_argument("--preset", choices=tuple(PRINT_PRESETS), default="B5-mono")
+    prep.add_argument("--inner-size-mm", nargs=2, type=float, metavar=("WIDTH", "HEIGHT"))
+    prep.add_argument("--paper-size-mm", nargs=2, type=float, metavar=("WIDTH", "HEIGHT"))
+    prep.add_argument("--trim-size-mm", nargs=2, type=float, metavar=("WIDTH", "HEIGHT"))
+    prep.add_argument("--bleed-mm", type=float)
     prep.add_argument("--web-max-width", type=int, default=1080)
     prep.add_argument("--web-max-height", type=int, default=1920)
     prep.add_argument("--content-bounds", nargs=4, type=int, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"))
@@ -715,6 +877,8 @@ def main():
         prepare(args)
     elif args.command == "check-fonts":
         check_fonts()
+    elif args.command == "check-deps":
+        check_deps()
     elif args.command == "import-layer":
         import_layer(args)
     elif args.command == "extract-speech":

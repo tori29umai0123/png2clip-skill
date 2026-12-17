@@ -1,21 +1,4 @@
-"""CLIP のピクセルブロックを**書く**側 (W2 の中身)。
-
-読む側 (`clip_lazy_demo.decode_block`) の逆写像。`clip_write.py` から使う。
-
-    from clip_encode import build_chunk_payload, patch_block_sizes
-
-**`BlockCheckSum` は 0 を書けばよい** [実測: CSP 5.0.4]。算法は未特定のままだが、
-CSP に 3 通り開かせて分かったこと:
-
-    0            → 正常に開く
-    CRC32 (別物) → 「レイヤ画像またはレイヤーマスクが破損しています」
-    欄ごと省略   → 正常に開く
-
-つまり **CSP は非ゼロの検査値を実際に照合していて、0 は「検査値なし」扱い**。
-`--checksum crc32` は切り分け用に残してあるが**使ってはいけない**。
-
-依存: numpy。
-"""
+"""CLIP pixel block encoding adapted from wamsoft/clipparse."""
 
 import struct
 import zlib
@@ -50,18 +33,6 @@ def encode_rgba_block(rgba, bw, bh):
         out[0:ALPHA_TILE, ALPHA_TILE * i:ALPHA_TILE * (i + 1), :] = a[:, i, :, :]
     return out.tobytes()
 
-
-def decode_rgba_block(buf, bw, bh):
-    """encode_rgba_block の逆 (自己検証用)。"""
-    img = np.frombuffer(buf, np.uint8).reshape(bh + ALPHA_TILE, bw, 4)
-    color = img[ALPHA_TILE:].copy()
-    tiles = [img[0:ALPHA_TILE, ALPHA_TILE * k:ALPHA_TILE * (k + 1)] for k in range(4)]
-    alpha = (np.concatenate(tiles, axis=-1)
-             .reshape(ALPHA_TILE, ALPHA_TILE, 4, 4)
-             .swapaxes(1, 2).reshape(bh, bw))
-    color[..., 3] = alpha
-    color[:, :, [0, 2]] = color[:, :, [2, 0]]
-    return color
 
 
 def build_block_record(index, raw, bw, bh):

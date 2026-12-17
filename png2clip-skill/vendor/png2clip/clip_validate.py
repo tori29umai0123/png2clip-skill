@@ -1,32 +1,6 @@
-"""`.clip` の参照整合性を検査する。
+"""CLIP reference checks adapted from wamsoft/clipparse."""
 
-    python tools/clip_validate.py a.clip b.clip ...
-
-`clip_cli --check` はブロックの読み出しを検査するが、こちらは
-**SQLite の中の参照が全部生きているか**を見る。CSP が落ちるファイルと
-開けるファイルの差を機械的に洗い出すために書いた。
-
-見るもの:
-
-- `Canvas` が指すレイヤ (ルート / カレント) が実在するか
-- レイヤの兄弟・子チェーンに**閉路**が無いか、全レイヤに到達できるか
-- `LayerRenderMipmap` → `Mipmap` → `MipmapInfo` 連鎖 → `Offscreen` が全部生きているか
-- `Mipmap.MipmapCount` が実際の段数と一致するか (**違うと CSP が落ちる**)
-- `LayerThumbnail.ThumbnailOffscreen` が生きているか
-- `LayerId` が実在しない**孤児行**が無いか
-- `Offscreen.BlockData` の格納型 (**BLOB でないと CSP が実体を解決できない**)
-- `ExternalChunk` の行と実チャンクの数が合うか
-  (どこからも参照されていないチャンクは CSP のファイルにもあるので情報扱い)
-
-依存: 標準ライブラリのみ。
-"""
-
-import sys
-
-try:                                        # pip 版 (clipparse_tools パッケージ内)
-    from .clip_write import ClipFile, as_str
-except ImportError:                         # リポジトリの tools/ から直接実行
-    from clip_write import ClipFile, as_str
+from clip_write import ClipFile, as_str
 
 
 def _ids(cur, table, col="MainId"):
@@ -166,16 +140,3 @@ def validate(path, verbose=True):
             print("  => 参照整合性 OK")
     c.close()
     return bad
-
-
-def main(argv=None):
-    argv = argv or sys.argv[1:]
-    if not argv:
-        print(__doc__)
-        return 2
-    return 1 if [p for p in argv if validate(p)] else 0
-
-
-if __name__ == "__main__":
-    sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
-    sys.exit(main())
