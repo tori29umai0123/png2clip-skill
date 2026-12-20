@@ -452,6 +452,16 @@ def render_layout(layout):
                                                       glyph_image.height), Image.Resampling.LANCZOS)
                     canvas.alpha_composite(glyph_image, (round(position[0]),
                                                          round(position[1] + first_bbox[1])))
+                elif text == "ー":
+                    mark = Image.new("RGBA", (max(1, glyph[2] - glyph[0]),
+                                               max(1, glyph[3] - glyph[1])))
+                    ImageDraw.Draw(mark).text((-glyph[0], -glyph[1]), text, font=font,
+                                              fill=(*colour, 255))
+                    mark = mark.transpose(Image.Transpose.ROTATE_90)
+                    cell_left = line.bounds[0] - left + padding
+                    cell_top = line.bounds[1] - top + padding + cursor
+                    canvas.alpha_composite(mark, (round(cell_left + (size - mark.width) / 2),
+                                                  round(cell_top + (size - mark.height) / 2)))
                 else:
                     draw.text(position, text, font=font, fill=(*colour, 255))
                 cell_size = size * .5 if len(text) == 1 and text in "・！？、。" else size
@@ -474,7 +484,18 @@ def render_layout(layout):
             else:
                 position = (ruby_left - left + padding + index * (ruby_right - ruby_left) / len(ruby["text"]) - glyph[0],
                             ruby_top - top + padding - glyph[1])
-            draw.text(position, character, font=ruby_font, fill=(*layout.colour, 255))
+            if layout.direction == "vertical" and character == "ー":
+                mark = Image.new("RGBA", (max(1, glyph[2] - glyph[0]),
+                                               max(1, glyph[3] - glyph[1])))
+                ImageDraw.Draw(mark).text((-glyph[0], -glyph[1]), character, font=ruby_font,
+                                          fill=(*layout.colour, 255))
+                mark = mark.transpose(Image.Transpose.ROTATE_90)
+                cell_left = ruby_left - left + padding
+                cell_top = ruby_top - top + padding + index * (ruby_bottom - ruby_top) / len(ruby["text"])
+                canvas.alpha_composite(mark, (round(cell_left + (ruby_font.size - mark.width) / 2),
+                                              round(cell_top + (ruby_font.size - mark.height) / 2)))
+            else:
+                draw.text(position, character, font=ruby_font, fill=(*layout.colour, 255))
     crop = canvas.getbbox()
     if crop is None:
         raise ValueError("描画できる文字がありません")

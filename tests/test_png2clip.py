@@ -95,6 +95,20 @@ class LayerAssemblyTests(unittest.TestCase):
                                                "panel_01_01")
         self.assertEqual(horizontal.lines[0].text, "あ。ー…、")
 
+    def test_vertical_long_mark_preview_is_upright_and_text_remains_editable(self):
+        MODULE.source_modules()
+        specification = {"direction": "vertical", "font_category": "mincho",
+                         "font_size_px": 80,
+                         "lines": [{"text": "ー", "bounds": [10, 10, 90, 90]}]}
+        layout = MODULE.codex_text_layout(specification, [0, 0, 100, 100], 72,
+                                          "panel_01_01")
+        from text_layout import render_layout
+        rendered, _ = render_layout(layout)
+        self.assertGreater(rendered.height, rendered.width)
+        self.assertEqual(layout.text, "ー")
+        from clip_text import build_text_attributes
+        self.assertTrue(build_text_attributes(layout)[0])
+
     def test_speech_mask_follows_outline_instead_of_rough_ellipse(self):
         source = Image.new("RGBA", (64, 64), (240, 180, 80, 255))
         ImageDraw.Draw(source).ellipse((10, 10, 53, 53), fill="white", outline="black", width=2)
